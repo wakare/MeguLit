@@ -46,6 +46,19 @@ $stamp = '{0}-{1}' -f $exe.Length, [Math]::Floor(([DateTimeOffset]$exe.LastWrite
 @{ version = "$version-fork"; from = $version; exe = $stamp; files = $files.Count; at = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $Install 'data\hot-update.json') -Encoding utf8NoBOM
 # hand-found hook codes for engines MeguLit does not detect (native/HookBridge.cs InsertFixedCodes)
 Copy-Item -LiteralPath (Join-Path $repo 'tools\fork-hook-codes.json') (Join-Path $Install 'data\hook-codes.json') -Force
+# the fork's HookBridge (fixed hook codes, pinned streams): an update ships upstream's; rebuilt from the fork's source when the installed
+# one lacks the fork's marker. The running bridge is renamed aside (Windows allows that), so MeguLit need not be closed.
+$bridge = Join-Path $Install 'native\HookBridge.exe'
+$hasFork = (Test-Path -LiteralPath $bridge) -and ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($bridge))).Contains('fixed hook code ')
+if (-not $hasFork) {
+ $built = Join-Path $env:TEMP ('megulit-bridge-' + $PID + '\HookBridge.exe'); New-Item -ItemType Directory -Force (Split-Path $built) | Out-Null
+ & (Join-Path $repo 'native\Build-HookBridge.ps1') -OutputPath $built | Out-Null
+ if ($LASTEXITCODE) { throw 'HookBridge build failed' }
+ if (-not (Test-Path -LiteralPath (Join-Path $backup 'native\HookBridge.exe')) -and (Test-Path -LiteralPath $bridge)) { New-Item -ItemType Directory -Force (Join-Path $backup 'native') | Out-Null; Copy-Item -LiteralPath $bridge (Join-Path $backup 'native\HookBridge.exe') }
+ if (Test-Path -LiteralPath $bridge) { Rename-Item -LiteralPath $bridge ('HookBridge.exe.old-' + (Get-Date -Format 'yyyyMMddHHmmss')) }
+ Copy-Item -LiteralPath $built $bridge
+ Write-Output 'HookBridge rebuilt from the fork source.'
+}
 # hold MeguLit's own updates (services/update.cjs): an update would replace the fork's files; take updates by hand (FORK.md)
 '{"hold":true}' | Set-Content -LiteralPath (Join-Path $Install 'data\fork-hold-updates.json') -Encoding utf8NoBOM
 Remove-Item -Recurse -Force $stage, $patch
