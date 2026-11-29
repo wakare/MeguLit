@@ -10,7 +10,28 @@ module.exports={
  source:{
   /* Artemis64x: retain a quoted message split across one callback batch; only a measured version opts in. */
   artemisQuoteSpans:false,
+  /* #1143 HookBridge streams (RegExp sources on the stream name, e.g. '^YU-RIS2?$') never auto-selected as the dialogue stream; their
+     text stays auxiliary (choice candidates) even before a dialogue stream is chosen. [] = the kernel: any stream may be taken */
+  autoSelectSkip:[],
+  /* 2026-11-27 (ファタモルガーナの館) HookBridge streams (RegExp sources on the stream name, e.g. '^Krkr2wcs$') that, once selected, are never
+     left for another stream with more dialogue lines (a fresh session left Krkr2wcs in the prologue and the page hide never ran).
+     [] = the kernel: the selected stream may be left */
+  keepStream:[],
+  /* 2026-11-27 (アイキス3 sexy, NeXAS: the hook text carries the engine's display codes, 「…ありました。@t0650ありましたね……？」@k; the
+     glyph hide walked the raw string, lost its place at @t0650 and the rest of the line showed) RegExp sources removed from the
+     selected stream's line before anything uses it (native/HookBridge.cs StripCodes: glyph hide, reader, translation); a pattern
+     with a capture group keeps the group (ruby base). [] = the kernel: the line as the hook gives it */
+  stripCodes:[],
+  /* 2026-11-27 (ハミダシクリエイティブ, Artemis2) HookBridge streams (RegExp sources on the stream name) that are the engine's per-glyph
+     layout call (one glyph or one ruby base per call, the line joined afterwards): every short piece is blanked while the line is hidden.
+     [] = the kernel: a short piece follows the label rule (kanji / katakana pieces go back unchanged) */
+  embedGlyphPieces:[],
   siglusDbsNameColumn:null,
+  /* 2026-11-27 MeguLit-Adapter: how this game's built-in version layer is found. 'exe' = the kernel as before: only the exe's
+     SHA-256 (The Seed versions/<sha>.json). 'prints' = when the exe hash misses (no-DVD, update, a Chinese patch's renamed exe), the
+     version whose recorded prints (game.json ext.versionPrints: exe head, PE version, script-source print, main pack print) match
+     this copy is taken as a candidate: applied low (under this PC's calibration, like a skeleton seed) so the self-check gate decides */
+  versionMatch:'exe',
  },
  placement:{
   /* where the first line of a page is anchored: null = kernel (glyph records, then the text box); 'glyph' | 'box' | 'page' */
@@ -56,6 +77,9 @@ module.exports={
   /* a hook line no page line took within holdMs is delivered from the hook text unless the reader already has it; false = the
      kernel: dropped while the page is up ("drawn nowhere on the page, dropped") */
   keepHeld:false,
+  /* #1143 a live line that is a merged fast-forward text (core/hook-native.cjs lastOfMerged) over twice this many characters, which neither the
+     script nor a speaker change could cut, keeps its last sentences up to this many characters; null = the kernel: such a text stays whole */
+  skipMergedTail:null,
  },
  choice:{
   /* engine-draw: frame pictures (RegExp sources on the KAG message layer's frameGraphic) of the game's choice page: its text is drawn by
@@ -69,6 +93,14 @@ module.exports={
   /* candidates that are a text effect's interleaved frame, or a piece of a line already read, are no options (9b3ff9b1, ファタ r30);
      false = the kernel: only choice.filters apply */
   dropEffectFrames:false,
+  /* 2026-11-27 (ISLAND, CatSystem2) source texts shaped as select command records 「<index> <label> <text>」 (core/select-records.cjs)
+     are the options of a choice: collected per command and offered to the choice detector, never delivered as dialogue.
+     false = the kernel: such a text is a line like any other */
+  selectRecords:false,
+  /* 2026-11-27 (アイキス3 sexy, NeXAS: OCR read the yellow outlined options at half their characters, no option reached the 60 %
+     match) the choice locate also takes a row that is plainly one option's (45 % of it, 70 % of the row, twice what the row shares
+     with any other option; native/PageLocator.cs LooseChoices); false = the kernel: the 60 % match and the neighbour row only */
+  ocrLoose:false,
  },
  hide:{
   /* the game's text effect cannot be hidden line by line: start this game in read mode (the original stays, MeguLit shows
@@ -83,6 +115,11 @@ module.exports={
      enabled (trial on), unconfirmedLines 2 (lines in a row without a hidden confirmation end the proof), clickMs 400 (texts of
      one click), skipAside true (scene labels and name plates pass without starting a trial) */
   engineTrial:{enabled:null,unconfirmedLines:null,clickMs:null,skipAside:null},
+  /* 2026-11-27 (アイキス3 sexy, NeXAS: the options are drawn in the dialogue font right after the line that names them and
+     were blanked with it) the glyph hide stops hiding glyphs that come after the whole line was drawn and do not start it
+     again (native/fontprobe/GlyphMatch.h AfterLineNew); false = the kernel: a character hidden in the line stays hidden until
+     the next line */
+  glyphAfterLine:false,
  },
  /* self-check thresholds of the auto-profile layer (feat/auto-profile): a window of lines whose hide/drop/repeat/pairing
     rates decide a fallback */

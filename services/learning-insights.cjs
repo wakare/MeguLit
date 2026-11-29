@@ -6,6 +6,7 @@
    weekly review list. Pure functions are exported for the tests; the DB helpers take the tokenizer and lookup as
    arguments so they run offline. */
 const path=require('node:path'),fs=require('node:fs');
+const {extractSourceRuby}=require('../core/source-ruby.cjs');
 
 /* ---- translation source ---- */
 const HUMAN=new Set(['group','official']);
@@ -58,8 +59,8 @@ function ankiSentenceFields({sentence='',sentenceHtml='',translation='',translat
 const CONTENT=new Set(['名詞','動詞','形容詞','形状詞','副詞']);
 const STOP=new Set(['する','為る','ある','有る','いる','居る','なる','成る','ない','無い','こと','事','もの','物','よう','様','そう','ここ','そこ','あそこ','これ','それ','あれ','どれ','この','その','あの','ため','為','とき','時','ところ','所','ほう','方','くる','来る','いく','行く','いう','言う','思う','おもう','できる','出来る','みる','見る','やる','もう','まだ','ちょっと','よく','なんか','ん','の','わけ','訳','はず']);
 const hira=s=>String(s||'').replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x60));
-/* The text of a recorded line without spaces and without the game's ruby markup (<rしも>霜</r> → 霜). */
-const plainLine=text=>String(text||'').replace(/<r[^>]*>([^<]*)<\/r>/g,'$1').replace(/<\/?[a-z][^>]*>/gi,'').replace(/\s+/g,'');
+/* The text of a recorded line without spaces and without the game's ruby markup or \x1d metadata. */
+const plainLine=text=>extractSourceRuby(text,false,true).text.replace(/\s+/g,'');
 /* A line that is real Japanese text: mojibake (a Chinese script read as Shift-JIS shows half-width kana and C1 control
    characters, and almost no hiragana) is not counted. */
 function readableLine(text){const t=String(text||'').replace(/\s+/g,'');if(!t)return false;if(/[\u0080-\u009f｡-ﾟ�]/.test(t))return false;const chars=[...t].length,kana=(t.match(/[ぁ-ゟ]/g)||[]).length;return chars<8||kana/chars>=.08;}
@@ -170,7 +171,7 @@ async function describe(db,words,lookup,{deadline=Date.now()+4000}={}){
   ensure(db);const get=db.prepare('SELECT * FROM word_info WHERE key=?'),put=db.prepare('INSERT OR REPLACE INTO word_info(key,entry_id,spelling,reading,meaning,checked_at) VALUES(?,?,?,?,?,?)');
   for(const w of words){let info=get.get(w.key);
     if(!info&&lookup&&Date.now()<deadline){try{let entry=await lookup(w.base,w.key);if(!entryMatches(entry,w.base,w.key))entry=null;const d=Array.isArray(entry?.definitions)?entry.definitions:[];
-      put.run(w.key,entry?.id??null,entry?.spellings?.[0]||'',entry?.readings?.[0]||'',d.slice(0,2).map(x=>typeof x==='string'?x:x?.gloss||'').filter(Boolean).join('；').slice(0,160),Math.floor(Date.now()/1000));info=get.get(w.key);}catch{}}
+      put.run(w.key,entry?.id??null,entry?.spellings?.[0]||entry?.readings?.[0]||'',entry?.readings?.[0]||'',d.slice(0,2).map(x=>typeof x==='string'?x:x?.gloss||'').filter(Boolean).join('；').slice(0,160),Math.floor(Date.now()/1000));info=get.get(w.key);}catch{}}
     if(info){w.entryId=info.entry_id;w.reading=info.reading;w.meaning=info.meaning;}}
   return words;
 }
@@ -233,14 +234,15 @@ function exampleLine(db,key,gameId=null){
 /* Saves a word met in reading: dictionary entry, plus its line as the example. */
 function saveWord(db,entry,example,{status=null}={}){
   if(!entry?.id)throw Error('WORD_NOT_FOUND');
+  const spelling=entry.spellings?.[0]||entry.readings?.[0]||'',reading=entry.readings?.[0]||'';
   db.exec('BEGIN IMMEDIATE');
   try{
-    db.prepare('INSERT OR IGNORE INTO vocabulary(id,spelling,reading,definitions,status,created_at,original) VALUES(?,?,?,?,0,?,?)').run(entry.id,entry.spellings?.[0]||'',entry.readings?.[0]||'',JSON.stringify(entry.definitions||[]),Math.floor(Date.now()/1000),JSON.stringify({entry,from:'reading'}));
+    db.prepare('INSERT OR IGNORE INTO vocabulary(id,spelling,reading,definitions,status,created_at,original) VALUES(?,?,?,?,0,?,?)').run(entry.id,spelling,reading,JSON.stringify(entry.definitions||[]),Math.floor(Date.now()/1000),JSON.stringify({entry,from:'reading'}));
     if(example?.text&&!require('./saved-sentences.cjs').findExample(db,entry.id,example.text,example.gameId))
       db.prepare('INSERT INTO examples(word_id,game_id,text,translation,highlight_start,highlight_end,created_at,original) VALUES(?,?,?,?,?,?,?,?)').run(entry.id,example.gameId||null,example.text,example.translation||'',example.start||0,example.end||0,Math.floor(Date.now()/1000),JSON.stringify({translationSource:example.translationSource||'',from:'reading',readAt:example.readAt||null}));
     if(Number.isInteger(status)&&status>=0&&status<=4)db.prepare('UPDATE vocabulary SET status=? WHERE id=?').run(status,entry.id);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
-  return {id:entry.id,status:Number.isInteger(status)&&status>=0&&status<=4?status:undefined,spelling:entry.spellings?.[0]||'',reading:entry.readings?.[0]||''};
+  return {id:entry.id,status:Number.isInteger(status)&&status>=0&&status<=4?status:undefined,spelling,reading};
 }
 module.exports={plainLine,entryMatches,readableLine,isHuman,usable,humanFromResolve,pickTranslation,SOURCE_LABEL,applyGameRuby,ANKI_EXTRA,ankiSentenceFields,lineWords,savedForms,countWords,weekStart,loadJlpt,jlptIndex,jlptCoverage,gameLevels,LEVELS,ensure,refresh,pending,lineRows,describe,report,exampleLine,saveWord,jlptWords,jlptDescribe};

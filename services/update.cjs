@@ -3,7 +3,7 @@
    Updates from GitHub Releases. On every start MeguLit checks the latest release; a newer one is downloaded in the
    background with real progress, verified (size, zip header, GitHub's sha256 digest) and kept in cache/update until the
    user restarts. A detached PowerShell script then waits for MeguLit to exit, copies the program files over the old ones
-   and reopens it. data / logs / cache / runtime / models are never touched. */
+   and reopens it. data / logs / cache / runtime / models / Anki are never touched. */
 const fs=require('fs'),path=require('path'),crypto=require('crypto'),{spawn}=require('child_process');
 const REPO='https://api.github.com/repos/ilynthn/MeguLit/releases';
 const ASSET=/^MeguLit-v(\d+)\.(\d+)\.(\d+)([a-z]?)-win-x64\.zip$/i;
@@ -84,7 +84,7 @@ async function installedSize(current,fetcher=fetch){
  try{let r=await releaseFetch(fetcher,'tags/v'+String(current).replace(/^v/,''),10000);if(!r.ok&&base(current)!==String(current).replace(/^v/,''))r=await releaseFetch(fetcher,'tags/v'+base(current),10000);if(!r.ok)return 0;return asset(await r.json()).size||0;}catch{return 0;}
 }
 
-let state={phase:'idle'},job=null,found=null,pendingForced=null;
+let state={phase:'idle'},job=null,found=null,pendingForced=null,launching=null;
 const status=()=>pendingForced?{phase:'downloading',received:0,total:0,hot:false}:{...state};
 
 /* v1.1.8 hotfixes: a release can be replaced in place under the same version. The package this install came from is
@@ -114,7 +114,12 @@ function refreshIcons(root,current,run=(file,args)=>{const c=require('node:child
  if(!root||!current)return false;const mark=path.join(root,'data','icon-refresh.json');let seen='';try{seen=JSON.parse(fs.readFileSync(mark,'utf8')).version||'';}catch{}
  if(seen===String(current))return false;try{run(path.join(process.env.SystemRoot||'C:\\Windows','System32','ie4uinit.exe'),['-show']);fs.mkdirSync(path.dirname(mark),{recursive:true});fs.writeFileSync(mark,JSON.stringify({version:String(current)}));return true;}catch{return false;}
 }
-async function check(current,fetcher=fetch,root=''){current=String(current||'').trim().replace(/^v/,'');tidyRollback(root);refreshIcons(root,current);try{require('./uninstall.cjs').registerSoon(root,current);}catch{}
+/* 2026-11-27 test builds (owner: 测试版不能触发更新): MEGULIT_TEST_BUILD=<label> (set by tools/megulit-adapter/test-start.cjs for a
+   side-by-side test copy) turns the updater off whole: nothing is checked, downloaded, installed or restarted. Unset: as before */
+const testBuild=()=>String(process.env.MEGULIT_TEST_BUILD||'').trim();
+async function check(current,fetcher=fetch,root=''){current=String(current||'').trim().replace(/^v/,'');
+ if(testBuild())return {current,latest:current,newer:false,required:false,hot:false,silent:true,notes:'',testBuild:testBuild()};
+ tidyRollback(root);refreshIcons(root,current);try{require('./uninstall.cjs').registerSoon(root,current);}catch{}
  /* fork (wakare): data/fork-hold-updates.json {"hold":true} (written by tools/fork-deploy.ps1) holds every update, silent hot
     updates included, so the fork's files are not replaced behind our back; updates are taken by hand (FORK.md) */
  if(root)try{if(JSON.parse(fs.readFileSync(path.join(root,'data','fork-hold-updates.json'),'utf8')).hold===true){updateLog(root,'update check skipped: held by fork-hold-updates.json');found=null;return {current,latest:current,newer:false,required:false,hotfix:false,hot:false,silent:false,held:true,phase:state.phase};}}catch{}
@@ -153,6 +158,7 @@ async function download(urls,rel,fetcher,zip,root){
  return data;
 }
 function start(root,current,fetcher=fetch,{forceLatest=false}={}){current=String(current||'').trim().replace(/^v/,'');
+ if(testBuild())return Promise.resolve(status());
  if(forceLatest&&pendingForced)return pendingForced;
  /* A manual/silent download already in flight must finish before the forced full-package job starts. Never
     expose that earlier package as ready to the forced dialog, and never write two downloads to the same cache */
@@ -199,16 +205,35 @@ function start(root,current,fetcher=fetch,{forceLatest=false}={}){current=String
    powershell.exe started from MeguLit's service exits at once without running anything, and a plain child dies with
    MeguLit. The script is therefore started by Windows itself through WMI (Win32_Process.Create), outside MeguLit's
    process tree, and the launcher's return code is checked before MeguLit is allowed to quit. */
-function launchScript(root,{run=spawn}={}){
+/* v1.4.25 (player, v1.4.19 -> v1.4.25: "下载失败 · UPDATE_LAUNCH_FAILED", the button did nothing, quitting and reopening
+   MeguLit fixed it): the launcher was given up after a fixed 20 s, but the WMI call alone takes 6-11 s on a warm machine
+   and longer while WmiPrvSE is still cold, so a slow but working launch was reported as failed. The launcher was not
+   stopped and could still start the script late, which then closed MeguLit by itself; each retry started another one.
+   Success is now the script itself saying it started (it writes the mark file first), checked for up to 90 s; a launcher
+   that is still running then is stopped so no late script appears, and one install runs at a time. */
+const LAUNCH={total:90000,afterExit:30000,poll:250};
+function launchScript(root,{run=spawn,limits=LAUNCH}={}){
+ const mark=path.join(path.dirname(state.ps1||path.join(root,'cache','update','apply-update.ps1')),'launched-'+crypto.randomBytes(6).toString('hex'));
  /* v1.1.4: Windows 11 hands console programs to Windows Terminal, which ignores -WindowStyle Hidden and showed the
     script's progress window. conhost --headless runs it with no window at all; the startup info also asks for SW_HIDE. */
- const line=`conhost.exe --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${state.ps1}" -Root "${root}" -Zip "${state.zip}"`;
+ const line=`conhost.exe --headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${state.ps1}" -Root "${root}" -Zip "${state.zip}" -Mark "${mark}"`;
  const create='$s=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0};$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:MEGULIT_UPDATE_COMMAND;ProcessStartupInformation=$s};exit [int]$r.ReturnValue';
+ /* the full path: the service inherits MeguLit's PATH, which other programs can leave without Windows PowerShell */
+ const shell=process.env.SystemRoot?path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'):'powershell.exe';
+ const began=Date.now();
  return new Promise(resolve=>{
-  let child;try{child=run('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-Command',create],{stdio:'ignore',windowsHide:true,env:{...process.env,MEGULIT_UPDATE_COMMAND:line}});}catch{resolve(false);return;}
-  const timer=setTimeout(()=>resolve(false),20000);
-  child.on('error',()=>{clearTimeout(timer);resolve(false);});
-  child.on('exit',code=>{clearTimeout(timer);resolve(code===0);});
+  let child=null,ended=null,done=false,poll=null;const timers=[];
+  const started=()=>{try{return fs.existsSync(mark);}catch{return false;}};
+  const finish=(ok,why)=>{if(done)return;done=true;timers.forEach(clearTimeout);clearInterval(poll);
+   if(!ok&&ended===null&&child){try{child.kill();}catch{}if(started()){ok=true;why+=', script started';}}
+   try{fs.rmSync(mark,{force:true});}catch{}
+   updateLog(root,'launch '+(ok?'ok':'failed')+' ('+why+', '+(Date.now()-began)+' ms)');resolve(ok);};
+  try{child=run(shell,['-NoProfile','-ExecutionPolicy','Bypass','-Command',create],{stdio:'ignore',windowsHide:true,env:{...process.env,MEGULIT_UPDATE_COMMAND:line}});}catch(error){finish(false,'spawn '+(error?.code||error?.message||error));return;}
+  poll=setInterval(()=>{if(started())finish(true,'script started');},limits.poll);
+  timers.push(setTimeout(()=>finish(false,ended===null?'launcher still running':'script never started'),limits.total));
+  child.on('error',error=>finish(false,'launcher '+(error?.code||error?.message||error)));
+  child.on('exit',code=>{ended=code;if(started())return finish(true,'script started');if(code!==0)return finish(false,'launcher exit '+code);
+   timers.push(setTimeout(()=>{const ok=started();finish(ok,ok?'script started':'launcher exit 0, script never started');},limits.afterExit));});
  });
 }
 /* the page could not finish a silent hot update (hot_reload refused or failed after the files were written) */
@@ -218,6 +243,7 @@ function hotFail(root,reason){const version=state.version||found?.version||'';if
  if(state.hot&&state.phase==='ready'){try{if(state.zip)fs.rmSync(state.zip,{force:true});}catch{}job=null;state={phase:'available',version,total:found?.size||0,received:0,hot:false};}
  return {recorded:true,version};}
 async function install(root,options={}){
+ if(testBuild())throw Error('TEST_BUILD_NO_UPDATE');
  if(state.phase!=='ready'||!state.zip||!fs.existsSync(state.zip))throw Error('UPDATE_NOT_READY');
  if(state.hot){
   /* written in place while MeguLit runs; the page then calls hot_reload. A failure leaves the old files and offers the full package. */
@@ -228,14 +254,21 @@ async function install(root,options={}){
  }
  fs.mkdirSync(path.join(root,'logs'),{recursive:true});
  if(!/^[^"]+$/.test(root+state.ps1+state.zip))throw Error('UPDATE_PATH_REJECTED');
- if(!await launchScript(root,options))throw Error('UPDATE_LAUNCH_FAILED');
- writeInstalled(root,{version:state.version,digest:state.sha256});
- state={...state,phase:'installing'};return status();
+ /* a second click while the first launch is still waiting gets the same answer instead of a second script */
+ if(launching)return launching;
+ launching=(async()=>{try{
+  if(!await launchScript(root,options))throw Error('UPDATE_LAUNCH_FAILED');
+  writeInstalled(root,{version:state.version,digest:state.sha256});
+  state={...state,phase:'installing'};return status();
+ }finally{launching=null;}})();
+ return launching;
 }
 async function apply(root,current,fetcher=fetch){await start(root,current,fetcher);return {...await install(root),staged:true};}
 
 /* Runs after MeguLit has exited: only files that exist in the zip are copied. */
-function script(){return `param([string]$Root,[string]$Zip)
+function script(){return `param([string]$Root,[string]$Zip,[string]$Mark)
+# first: tells MeguLit the script is running (services/update.cjs launchScript waits for this file)
+if($Mark){try{[IO.File]::WriteAllText($Mark,[string]$PID)}catch{}}
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $log=Join-Path $Root 'logs\\update.log'
@@ -256,11 +289,11 @@ try{
  # confused people about which one to start). The whole program is kept, not only the exe, so a rollback is complete.
  $bak=Join-Path $Root 'migration\\update-rollback'
  New-Item -ItemType Directory -Force $bak | Out-Null
- & robocopy $Root $bak /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /XD data logs cache runtime models migration /XF MeguLit.rollback-update.exe | Out-Null
+ & robocopy $Root $bak /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /XD data logs cache runtime models migration Anki /XF MeguLit.rollback-update.exe | Out-Null
  if($LASTEXITCODE -ge 8){throw "backup failed $LASTEXITCODE"}
  Remove-Item -LiteralPath (Join-Path $Root 'MeguLit.rollback-update.exe') -Force -ErrorAction SilentlyContinue
  Log 'backed up previous version'
- & robocopy $src $Root /E /R:5 /W:1 /NFL /NDL /NJH /NJS /XD data logs cache runtime models | Out-Null
+ & robocopy $src $Root /E /R:5 /W:1 /NFL /NDL /NJH /NJS /XD data logs cache runtime models Anki | Out-Null
  if($LASTEXITCODE -ge 8){throw "robocopy failed $LASTEXITCODE"}
  Log 'copied'
  Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
@@ -276,12 +309,12 @@ try{
  $bak=Join-Path $Root 'migration\\update-rollback'
  if($started -and $started.HasExited -and $started.ExitCode -ne 0 -and (Test-Path (Join-Path $bak 'MeguLit.exe'))){
   Log ('new version exited with '+$started.ExitCode+'; rolling back')
-  & robocopy $bak $Root /E /R:5 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+  & robocopy $bak $Root /E /R:5 /W:1 /NFL /NDL /NJH /NJS /XD Anki | Out-Null
   try{Remove-Item -LiteralPath (Join-Path $Root 'data\\update-installed.json') -Force -ErrorAction SilentlyContinue}catch{}
   Start-Process -FilePath (Join-Path $Root 'MeguLit.exe') -WorkingDirectory $Root
   Log 'rolled back'
  }
 }catch{ Log ('rollback check failed: '+$_) }
 `;}
-function reset(){state={phase:'idle'};job=null;found=null;pendingForced=null;}
+function reset(){state={phase:'idle'};job=null;found=null;pendingForced=null;launching=null;}
 module.exports={hotFail,hotFailed,refreshIcons,tidyRollback,sources,check,start,status,install,apply,newer,latest,installedSize,reset,launchScript,policy,downloadGroups};

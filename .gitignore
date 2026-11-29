@@ -15,6 +15,7 @@ build-manifest.json
 
 # Runtime, models and third-party binaries (fetched or built separately)
 runtime/*
+/Anki/
 !runtime/NODE-LICENSE.txt
 models/
 *.gguf
@@ -41,6 +42,9 @@ validation/fixtures/*
 # engine-draw signature fixtures: a few hundred bytes of code around each matched call + the exe SHA-256 (no script text)
 !validation/fixtures/engine-sigs/
 !validation/fixtures/engine-sigs/**
+# Weblio page markup with placeholder text for services/weblio-dictionary.cjs (#1110)
+!validation/fixtures/weblio/
+!validation/fixtures/weblio/*.html
 # Small GPL upstream LiveMaker format fixtures, individually pinned in manifest.json
 !validation/fixtures/livemaker/
 !validation/fixtures/livemaker/test.dat
@@ -78,3 +82,9 @@ web/preview/*.local.js
 
 # release notes are written outside the repo (Release.ps1 -Notes <path>)
 /notes-*.md
+
+# megulit.com offline dictionary shards: built from the app dictionary by site/tools/build-web-dict.cjs before a site deploy
+site/public/dict/
+
+# megulit-engine (Rust crate) build output
+engine/target/

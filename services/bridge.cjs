@@ -398,6 +398,9 @@ function restoreWord(db,id) {
 // E457 lookup_exact entries as dictionary-page rows: first spelling, all readings, one definition per line.
 function localEntries(result,query){return (result?.entries||[]).slice(0,20).map(e=>({spelling:e.spellings?.[0]||e.readings?.[0]||query,reading:(e.readings||[]).join(' · '),definition:(Array.isArray(e.definition_groups)&&e.definition_groups.length?e.definition_groups.map(g=>g.text):(e.definitions||[])).map(String).join('\n')})).filter(e=>e.definition);}
 async function lookupEntry(learning,base,key){for(const text of [...new Set([base,key].filter(Boolean))]){const result=await learning.request('lookup_exact',{text,start:0,end:[...text].length},'zh');const entry=result?.entries?.find(e=>require('./learning-insights.cjs').entryMatches(e,base,key));if(entry)return entry;}return null;}
+function findAnki(runtime){
+ return runtime?runtime.ankiProcess().find():require('../core/anki-process.cjs').find('',process.env,undefined,root);
+}
 async function dispatch(request,runtime=null) {
   if(request.action==='site_updates'){
     /* Return the freshest result this time, even when a faster mirror or the disk cache lags behind. */
@@ -424,14 +427,15 @@ async function dispatch(request,runtime=null) {
     if(String(request.action).startsWith('adapter_'))return await require('./adapter-actions.cjs').handle(db,root,request,runtime);
     switch(request.action) {
       case 'anki_sync':{
-        const {AnkiSync}=require('./anki-sync.cjs'),{Anki}=require('../core/anki.cjs');const config=store.readJSON(path.join(root,'data','config','v4-preferences.json'));
-        const result=await new AnkiSync({db,anki:new Anki(),config,resolveEntry:async text=>{if(!runtime)return null;const result=await runtime.learning().request('lookup_exact',{text,start:0,end:[...text].length},'zh');return result.entries?.find(e=>e.spellings?.includes(text)||e.readings?.includes(text))||result.entries?.[0];}}).run();runtime?.emit('reader-event',{type:'word-status-changed'});return result;
+        const {AnkiSync,pickEntry}=require('./anki-sync.cjs'),{Anki}=require('../core/anki.cjs');const config=store.readJSON(path.join(root,'data','config','v4-preferences.json'));
+        const result=await new AnkiSync({db,anki:new Anki(),config,resolveEntry:async(text,reading)=>{if(!runtime)return null;const result=await runtime.learning().request('lookup_exact',{text,start:0,end:[...text].length},'zh');return pickEntry(result.entries,text,reading,result);}}).run();runtime?.emit('reader-event',{type:'word-status-changed'});return result;
       }
       case 'set_word_status':{const id=Number(request.id),status=Number(request.status);if(!Number.isSafeInteger(id)||!Number.isInteger(status)||status<0||status>4)throw Error('INVALID_WORD_STATUS');if(!db.prepare('UPDATE vocabulary SET status=? WHERE id=?').run(status,id).changes)throw Error('WORD_NOT_FOUND');runtime?.emit('reader-event',{type:'word-status-changed'});return {id,status};}
       case 'library_scan':case 'library_find_steam':case 'reader_bootstrap':if(!runtime)throw Error('PERSISTENT_RUNTIME_REQUIRED');return runtime.call(request);
       case 'reader_status':case 'reader_health':case 'reader_detach':case 'reader_attach':case 'reader_message':case 'reader_invoke':case 'model_status':case 'model_download':case 'model_cancel':case 'pack_status':case 'pack_download':case 'pack_cancel':case 'local_start':case 'local_stop':case 'runtime_download':case 'runtime_cancel':case 'speakers':case 'speakers_cached':case 'speech_preview':case 'sentence_voice':case 'sentence_voice_has':case 'kana_speak':case 'tokenize':case 'translate_preview':
         if(!runtime)throw Error('PERSISTENT_RUNTIME_REQUIRED');return await runtime.call(request);
       case 'home': try{require('./import-source.cjs').backfill(db);}catch{}return store.home(db,root);
+      case 'novel_shelf':case 'novel_scan':case 'novel_import':case 'novel_detail':case 'novel_chapter':case 'novel_find':case 'novel_online_search':case 'novel_online_save':case 'novel_online_clear':case 'novel_online_reviews':case 'novel_image':case 'novel_remove':case 'novel_progress':case 'novel_progress_save':case 'novel_bookmarks':case 'novel_bookmark_add':case 'novel_bookmark_remove':case 'novel_event':case 'novel_excerpts':case 'novel_excerpt_add':case 'novel_excerpt_remove':case 'novel_excerpt_translate':case 'novel_annotate':case 'novel_lookup':case 'novel_save_word':case 'novel_pdf':case 'novel_source_config':case 'novel_source_cover':case 'novel_source_open':case 'novel_source_detail':case 'novel_source_download_start':case 'novel_source_download_status':case 'novel_source_import':case 'novel_source_test':case 'novel_discover':case 'novel_search':return await require('./novel/index.cjs').dispatch(request,{db,root,runtime});
       case 'game_shots':case 'game_shot':{const game=db.prepare('SELECT executable FROM games WHERE id=? AND removed_at IS NULL').get(String(request.id));if(!game)throw Error('GAME_NOT_FOUND');const shots=require('./scene-shots.cjs');
         return request.action==='game_shots'?{items:shots.list(root,game.executable)}:shots.read(root,game.executable,String(request.file||''));}
       case 'game_cgs':case 'game_cg':{const game=db.prepare('SELECT executable FROM games WHERE id=? AND removed_at IS NULL').get(String(request.id));if(!game)throw Error('GAME_NOT_FOUND');const cg=require('./game-cg.cjs');
@@ -443,7 +447,7 @@ async function dispatch(request,runtime=null) {
       case 'review_full':if(!runtime)throw Error('PERSISTENT_RUNTIME_REQUIRED');return runtime.reviews().full(String(request.platform),String(request.url||''));
       case 'game_reviews':if(!runtime)throw Error('PERSISTENT_RUNTIME_REQUIRED');return runtime.reviews().page(String(request.id),String(request.platform),request.page,request.size,String(request.lang||'all'));
       case 'reviews_translate':if(!runtime)throw Error('PERSISTENT_RUNTIME_REQUIRED');return runtime.reviews().translate(request.texts,String(request.target),String(request.source||'auto'));
-      case 'open_source':{const url=new URL(String(request.url));if(url.protocol!=='https:'||!['vndb.org','store.steampowered.com','steamcommunity.com','bgm.tv','2dfan.com','erogamescape.dyndns.org','github.com','plicy.net','megulit.com','platform.deepseek.com','cloud.siliconflow.cn','bailian.console.aliyun.com','aistudio.google.com','apps.ankiweb.net','ankiweb.net'].includes(url.hostname)||url.username||url.password)throw Error('INVALID_SOURCE_URL');const child=spawn('explorer.exe',[url.href],{windowsHide:true,detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();return {opened:true};}
+      case 'open_source':{const url=new URL(String(request.url));if(url.protocol!=='https:'||!['vndb.org','store.steampowered.com','steamcommunity.com','bgm.tv','2dfan.com','erogamescape.dyndns.org','github.com','plicy.net','megulit.com','platform.deepseek.com','cloud.siliconflow.cn','bailian.console.aliyun.com','aistudio.google.com','apps.ankiweb.net','zh.moegirl.org.cn','ndlsearch.ndl.go.jp','openlibrary.org','data1.library.sh.cn','qm.qq.com','ankiweb.net'].includes(url.hostname)||url.username||url.password)throw Error('INVALID_SOURCE_URL');const child=spawn('explorer.exe',[url.href],{windowsHide:true,detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();return {opened:true};}
       case 'game_locale_mode':{
         const id=String(request.id),row=db.prepare('SELECT original FROM games WHERE id=? AND removed_at IS NULL').get(id);
         if(!row)throw Error('GAME_NOT_FOUND');
@@ -584,6 +588,8 @@ async function dispatch(request,runtime=null) {
       case 'uninstall_open':{const script=path.join(root,'setup','uninstall.ps1');if(!fs.existsSync(script))throw Error('UNINSTALLER_MISSING');const ps=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');const child=spawn(ps,['-NoProfile','-ExecutionPolicy','Bypass','-STA','-WindowStyle','Hidden','-File',script,'-Root',root],{windowsHide:true,detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();return {opened:true};}
       case 'diagnostics_reveal':{const file=require('./diagnostics.cjs').ownPackage(root,request.path);const child=spawn('explorer.exe',['/select,'+file],{windowsHide:true,detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();return {ok:true};}
       case 'diagnostics_build_all':return require('./diagnostics.cjs').buildAll(root,db,{version:String(request.version||'').slice(0,40)}); /* E394 whole-app package from About */
+      case 'logs_export_desktop':return require('./log-export.cjs').exportToDesktop(root,db,{problem:String(request.problem||''),version:String(request.version||'').slice(0,40)}); /* 提取日志: whole-app package on the desktop for the QQ group */
+      case 'logs_export_reveal':{const file=require('./log-export.cjs').ownExport(request.path);const child=spawn('explorer.exe',['/select,'+file],{windowsHide:true,detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();return {ok:true};}
       case 'seed_stats':return require('./seed-stats.cjs').stats(root); /* The Seed live counts for the About page, null when the relay does not answer */
       case 'library_developers':return require('./nsfw.cjs').developers(db,root);
       case 'game_developer':return await require('./nsfw.cjs').developerOf(db,root,String(request.id||''));
@@ -661,12 +667,12 @@ async function dispatch(request,runtime=null) {
       case 'leaderboard_library':return require('./leaderboard.cjs').libraryTitles(db);
       case 'leaderboard_leave':return await require('./leaderboard.cjs').leave(root);
       case 'save_key':return new(require('./settings.cjs').Settings)(root).saveKey({provider:request.provider,baseUrl:request.baseUrl,apiKey:request.apiKey});
-      case 'anki_find':return {path:runtime.ankiProcess().find()};
+      case 'anki_find':return {path:findAnki(runtime)};
       /* 2026-11-12 one-click Anki: download the official installer, install it, add AnkiConnect, start and connect */
-      case 'anki_install':return require('../core/anki-installer.cjs').start(root,{runtime,find:()=>runtime?runtime.ankiProcess().find():require('../core/anki-process.cjs').find('',process.env)});
+      case 'anki_install':return require('../core/anki-installer.cjs').start(root,{runtime});
       case 'windows_feature_install':{const feature=neededFeature.get(String(request.id||''))||'DirectPlay';const r=await require('../core/windows-features.cjs').install(feature);neededFeature.delete(String(request.id||''));return r;}
       case 'anki_install_status':return require('../core/anki-installer.cjs').status();
-      case 'anki_install_connect':return await require('../core/anki-process.cjs').installAnkiConnect(process.env,runtime?{locate:()=>runtime.ankiProcess().find()}:{});
+      case 'anki_install_connect':return await require('../core/anki-process.cjs').installAnkiConnect(process.env,{locate:()=>findAnki(runtime)});
       case 'anki_connect_status':return {installed:require('../core/anki-process.cjs').ankiConnectInstalled()};
       case 'anki_launch':{const runner=runtime.ankiProcess(),hide=!!runtime.config().ankiHidden;if(String(request.reason||'')==='ANKI_PORT_TAKEN')return await runner.repair({hide});return await runner.start({hide});}
       case 'anki_repair':return await runtime.ankiProcess().repair({hide:!!runtime.config().ankiHidden});
@@ -691,7 +697,26 @@ async function dispatch(request,runtime=null) {
         const values=cleanUiState(request.values),file=path.join(root,'data','ui-state.json');
         fs.writeFileSync(file,JSON.stringify(values,null,2));return {keys:Object.keys(values).length};
       }
+      /* 2026-11-27 新手引导 again (教程 in the top bar): the reader shows it now if a game is on, else ui-state.json keeps the wish for the next launch */
+      case 'onboarding_replay':{
+        /* the key and its shape belong to web/onboarding-steps.js (KEY, replay); web/ is inside the exe, so it is not required from here */
+        const KEY='tomoyo-onboarding',file=path.join(root,'data','ui-state.json'),values=cleanUiState(store.readJSON(file,{}));
+        let saved={};try{saved=JSON.parse(values[KEY]||'{}')||{};}catch{}if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};values[KEY]=JSON.stringify({...saved,replay:true});fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify(values,null,2));
+        runtime?.emit('reader-event',{type:'onboarding',action:'replay'});return {replay:true};
+      }
+      /* 教程 opened in the main window: the red dot on the 教程 buttons is done with */
+      case 'onboarding_seen':{
+        const KEY='tomoyo-onboarding',file=path.join(root,'data','ui-state.json'),values=cleanUiState(store.readJSON(file,{}));
+        let saved={};try{saved=JSON.parse(values[KEY]||'{}')||{};}catch{}if(!saved||typeof saved!=='object'||Array.isArray(saved))saved={};
+        values[KEY]=JSON.stringify({...saved,seen:true});fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify(values,null,2));return {seen:true};
+      }
       case 'save_preferences':{const preferences=savePreferences(request);runtime?.emit('reader-event',{type:'appearance',preferences});if(request.values?.language)runtime?.emit('reader-event',{type:'language',language:preferences.language});return preferences;}
+      /* 2026-11-27 Settings → 热键 (web/hotkeys-panel.js), also called by the Alt+T 热键 page */
+      case 'hotkeys_get':return require('../core/hotkeys.cjs').state(path.join(root,'data','config'));
+      case 'hotkeys_save':{const keys=require('../core/hotkeys.cjs'),folder=path.join(root,'data','config');keys.save(folder,request.changes);keys.publish(folder,runtime);return keys.state(folder);}
+      /* the log key chosen in the log page before 2026-11-27 (the reader's own storage) is taken over once */
+      case 'hotkeys_adopt_log':{const keys=require('../core/hotkeys.cjs'),folder=path.join(root,'data','config');if(keys.adoptLog(folder,request.value))keys.publish(folder,runtime);return keys.state(folder);}
+      case 'hotkeys_pause':runtime?.reader?.gal?.send?.({type:'hotkeysPause',paused:request.paused===true});return {paused:request.paused===true};
       case 'asset_get':return require('./assets.cjs').get(root,String(request.slot||'home'));
       case 'asset_preview':return require('./assets.cjs').preview(request.path);
       case 'asset_set':return require('./assets.cjs').set(root,String(request.slot||'home'),request.path);
@@ -704,8 +729,10 @@ async function dispatch(request,runtime=null) {
         if(!title)throw Error('INVALID_TITLE');
         if(!path.isAbsolute(executable)||!executable.toLowerCase().endsWith('.exe')||!fs.existsSync(executable)||!fs.statSync(executable).isFile())throw Error('INVALID_EXECUTABLE');
         if(request.id){
-          const existing=db.prepare('SELECT id,original FROM games WHERE id=?').get(String(request.id));if(!existing)throw Error('GAME_NOT_FOUND');
+          const existing=db.prepare('SELECT id,title,original FROM games WHERE id=?').get(String(request.id));if(!existing)throw Error('GAME_NOT_FOUND');
           const original=JSON.parse(existing.original);if(original.library)original.library.exe=executable;
+          /* a name the user changed is theirs: seed and VNDB matches no longer replace it (core/library-title.cjs) */
+          if(title!==existing.title)original.titleSource='user';
           // vndb: a VNDB entry chosen by the user ("" goes back to automatic matching); left out, it stays as it is.
           const vndb=request.vndb===undefined?undefined:require('./game-enrichment.cjs').vndbIdFrom(request.vndb),vndbChanged=vndb!==undefined&&vndb!==(original.vndbManual||'');
           if(vndbChanged){if(vndb)original.vndbManual=vndb;else delete original.vndbManual;
@@ -724,10 +751,15 @@ async function dispatch(request,runtime=null) {
         const sameSteam=match&&!match.removed_at&&original.library?.source==='steam'&&!original.library?.steamRejected&&/^\d+$/.test(String(original.library?.appid||''))&&String(match.executable||'').toLowerCase()===executable.toLowerCase();
         const source=sameSteam?'steam':'manual';
         original.library={...original.library,source,steamRejected:false,dir:path.dirname(executable),exe:executable,executableSignature:library.signature(executable)};
+        /* titleAuto: the add dialog filled the name itself (the work's name it looked up, or the folder name); false: the user typed
+           it. A folder or program name is replaced by the work's name once the seed or VNDB match is known (core/library-title.cjs) */
+        {const T=require('../core/library-title.cjs');original.titleSource=T.isFallback(title,executable)?'folder':request.titleAuto===true?'work':request.titleAuto===false?'user':'scan';}
         if(match)db.prepare("UPDATE games SET title=?,executable=?,source=?,removed_at=NULL,original=? WHERE id=?").run(title,executable,source,JSON.stringify(original),id);
         else db.prepare('INSERT INTO games(id,title,executable,source,original) VALUES (?,?,?,?,?)').run(id,title,executable,'manual',JSON.stringify(original));
         require('./series.cjs').autoGroup(db,root);runtime?.metadata().enqueue([id]);require('./torch-receive.cjs').enqueue(root,[id],{force:true,priority:'user'});return {id};
       }
+      /* the add dialog's name for a picked program: the seed's work name, else VNDB's, else the folder name (core/library-title.cjs) */
+      case 'game_title_lookup':return await require('./game-enrichment.cjs').lookupTitle(root,String(request.executable||'').trim());
       case 'hidden_games':return db.prepare('SELECT id,title FROM games WHERE hidden_at IS NOT NULL AND removed_at IS NULL ORDER BY title').all();
       case 'set_game_hidden':{
         const result=db.prepare('UPDATE games SET hidden_at=? WHERE id=? AND removed_at IS NULL').run(request.hidden===true?Math.floor(Date.now()/1000):null,String(request.id));
@@ -756,15 +788,24 @@ async function dispatch(request,runtime=null) {
       case 'dictionary':{
         const query=String(request.query||'').trim().slice(0,100);
         if(!query)return [];
-        const online=request.source==='moji'||request.source==='jisho';/* 2026-11-13 English UI: Jisho (services/jisho-dictionary.cjs) */
-        let entries=request.source==='jisho'?await require('./jisho-dictionary.cjs').lookupJisho(query,fetch,{root}):request.source==='moji'?await require('./moji-dictionary.cjs').lookupMoji(query,fetch,{root}):db.prepare('SELECT DISTINCT e.spelling,e.reading,e.definition FROM dictionary_entries e JOIN dictionary_forms f ON e.id=f.entry_id WHERE f.form=? ORDER BY e.frequency LIMIT 20').all(query);
+        const online=request.source==='moji'||request.source==='jisho'||request.source==='weblio';/* 2026-11-13 English UI: Jisho (services/jisho-dictionary.cjs) */
+        /* #1110 Weblio 国語辞典 / 日中中日辞典 public pages (services/weblio-dictionary.cjs) */
+        let entries=request.source==='weblio'?await require('./weblio-dictionary.cjs').lookupWeblio(query,fetch,{root,language:request.language==='en'?'en':'zh'}):request.source==='jisho'?await require('./jisho-dictionary.cjs').lookupJisho(query,fetch,{root}):request.source==='moji'?await require('./moji-dictionary.cjs').lookupMoji(query,fetch,{root}):db.prepare('SELECT DISTINCT e.spelling,e.reading,e.definition FROM dictionary_entries e JOIN dictionary_forms f ON e.id=f.entry_id WHERE f.form=? ORDER BY e.frequency LIMIT 20').all(query);
         /* E457 (user, 2026-11-12: 本地查词 found nothing for 爆裂 or 夢): the dictionary_entries table is only filled by a
            developer tool, so it is empty on every install. The local search now asks the same JMdict the lookup card uses. */
-        if(!entries.length&&!online&&runtime){try{const r=await runtime.learning().request('lookup_exact',{text:query,start:0,end:[...query].length},'zh');entries=localEntries(r,query);}catch{}}
+        if(!entries.length&&!online&&runtime){try{const r=await runtime.learning().request('lookup_exact',{text:query,start:0,end:[...query].length},request.language==='en'?'en':'zh');entries=localEntries(r,query);}catch{}}
+        /* #1099 the player's own dictionaries are asked with the built-in one; each row carries its dictionary's name */
+        if(!online){try{entries=[...entries,...require('./user-dictionaries.cjs').rows(root,[query])];}catch{}}
         if(entries.length&&typeof request.operationId==='string'&&request.operationId.length<100)require('./unknown-words.cjs').recordLookup(root,{surface:query,operationId:request.operationId});
         return entries;
       }
       case 'dictionary_related':{/* 2026-11-13 related words for the dictionary field (services/dict-related.cjs) */const vocab=db.prepare('SELECT spelling,reading,status,definitions FROM vocabulary ORDER BY created_at DESC LIMIT 2000').all();return require('./dict-related.cjs').related({query:String(request.query||'').slice(0,40),reading:String(request.reading||'').slice(0,40),definition:String(request.definition||'').slice(0,400)},{vocab});}
+      case 'user_dict_list':return require('./user-dictionaries.cjs').list(root);
+      case 'user_dict_import':return await require('./user-dictionaries.cjs').importDictionary(root,String(request.path||''),{name:request.name});
+      case 'user_dict_toggle':return require('./user-dictionaries.cjs').setEnabled(root,String(request.id||''),request.enabled!==false);
+      case 'user_dict_move':return require('./user-dictionaries.cjs').move(root,String(request.id||''),Number(request.delta)||0);
+      case 'user_dict_rename':return require('./user-dictionaries.cjs').rename(root,String(request.id||''),request.name);
+      case 'user_dict_remove':return require('./user-dictionaries.cjs').remove(root,String(request.id||''));
       case 'moji_status':return require('./moji-dictionary.cjs').status({root});
       case 'moji_login_start':return await require('./moji-dictionary.cjs').loginStart({root});
       case 'moji_login_poll':return await require('./moji-dictionary.cjs').loginPoll(String(request.qrcodeId||''),{root});
@@ -784,6 +825,7 @@ async function dispatch(request,runtime=null) {
       case 'update_apply':return await require('./update.cjs').apply(root,String(request.current||''));
       case 'update_start':{const u=require('./update.cjs');u.start(root,String(request.current||''),fetch,{forceLatest:request.forceLatest===true});return u.status();}
       case 'update_status':return require('./update.cjs').status();
+      case 'test_build':return {label:String(process.env.MEGULIT_TEST_BUILD||'').trim()};
       case 'update_install':return await require('./update.cjs').install(root);
       /* 2026-11-15 adaptation contribution consent (services/adapter-contrib.cjs): the update card's 同意并下一步 / 不参与, the beta note */
       case 'contrib_consent':return require('./adapter-contrib.cjs').consentState(root);
@@ -853,7 +895,7 @@ async function dispatch(request,runtime=null) {
         try{const learning=runtime?.learning?.();if(learning?.installed?.())extra.sentenceHtml=require('../core/example-ruby.cjs').exampleCardHtml(text,learning.readings.resolve(await learning.tokenize(text)),{pairs:Array.isArray(e.ruby)&&e.ruby.length?e.ruby:require('./example-ruby.cjs').gameRubyOf(db,text),start,end});}catch{}
         if(!extra.sentenceHtml){const chars=[...text],h=v=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));extra.sentenceHtml=h(chars.slice(0,start).join(''))+'<b class="tm-hl">'+h(chars.slice(start,end).join(''))+'</b>'+h(chars.slice(end).join(''));}
         const config=runtime?.config?.()||store.readJSON(path.join(root,'data','config','v4-preferences.json'));
-        return await new(require('../core/anki.cjs').Anki)().sync(grammar.ankiWord(String(request.point||''),String(request.title||''),String(request.gist||''),{text}),config,null,extra);
+        return await new(require('../core/anki.cjs').Anki)().sync(grammar.ankiWord(String(request.point||''),String(request.title||''),String(request.gist||''),{text},request.level),config,null,extra);
       }
       /* 2026-11-14 读过的词 › JLPT 覆盖: one level's words (optionally one game's), and meanings for the rows on screen */
       case 'jlpt_words':return require('./learning-insights.cjs').jlptWords(db,{level:String(request.level||''),gameId:typeof request.gameId==='string'&&request.gameId?request.gameId:null});

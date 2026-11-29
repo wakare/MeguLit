@@ -3,7 +3,7 @@
 Our own fork of [ilynthn/MeguLit](https://github.com/ilynthn/MeguLit), installed at `E:\MeguLit`.
 Changes stay small and are marked `fork (wakare)` in comments, so upstream updates merge easily.
 
-upstream base: a8dba67
+upstream base: 5fb83e59 (v1.4.26)
 
 ## What the fork changes
 

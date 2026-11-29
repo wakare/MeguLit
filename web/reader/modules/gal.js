@@ -96,6 +96,34 @@
   /* The game's client area in CSS px of this page (null until the bridge has placed a game): the lookup card caps its
      height at half the game window, not half the desktop-wide layer (2026-11-15). */
   bridge.gameArea = () => { const l = layoutInfo, dpr = Math.max(.5, Number(window.devicePixelRatio)||1); if (![l?.clientX,l?.clientY,l?.clientWidth,l?.clientHeight].every(Number.isFinite) || l.clientWidth < 50 || l.clientHeight < 50) return null; return {left:l.clientX/dpr, top:l.clientY/dpr, width:l.clientWidth/dpr, height:l.clientHeight/dpr}; };
+  /* one-line Japanese (QQ essence 1145): a line wider than the room it has (right edge of the game, else of the layer) shrinks as a
+     whole; the natural width is measured at scale 1 so a shorter next line grows back */
+  {
+    let queued = false, watching = false;
+    const fit = () => {
+      queued = false;
+      const on = document.body.classList.contains('megulit-jp-one-line');
+      for (const text of document.querySelectorAll('.sentence-window .sentence-text')) {
+        if (!on) { text.style.removeProperty('--megulit-jp-one-line-scale'); continue; }
+        text.style.setProperty('--megulit-jp-one-line-scale', '1');
+        const range = document.createRange(); range.selectNodeContents(text);
+        const natural = range.getBoundingClientRect(), area = bridge.gameArea?.();
+        /* RRFZ #1177: the nearer of the game's right edge and the reading box's, so a narrow box never lets the line run out of it */
+        const box = text.closest('.sentence-window')?.getBoundingClientRect(), gameRight = area ? area.left + area.width : window.innerWidth;
+        const right = box && box.width > 0 ? Math.min(gameRight, box.right) : gameRight, room = right - natural.left - 4;
+        const scale = natural.width > 1 && room > 0 && natural.width > room ? Math.max(.4, room / natural.width) : 1;
+        text.style.setProperty('--megulit-jp-one-line-scale', scale.toFixed(3));
+      }
+    };
+    bridge.japaneseOneLineFit = () => {
+      if (!queued) { queued = true; requestAnimationFrame(fit); }
+      if (!watching && document.body.classList.contains('megulit-jp-one-line')) {
+        watching = true;
+        new MutationObserver(() => { if (document.body.classList.contains('megulit-jp-one-line')) bridge.japaneseOneLineFit(); }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        addEventListener('resize', () => bridge.japaneseOneLineFit());
+      }
+    };
+  }
   bridge.galLayout = layout => {
     if (![layout?.readerX,layout?.readerY,layout?.readerWidth,layout?.readerHeight].every(Number.isFinite)) return;
     if(maskGeometry&&[layout.maskX,layout.maskY].every(Number.isFinite))maskGeometry={...maskGeometry,x:layout.maskX,y:layout.maskY};
@@ -105,6 +133,8 @@
     // reading layer hidden until the viewport has the size these coordinates were computed for (600 ms at most).
     if (surfaceMismatch(layout)) { holdSurface(); return; }
     releaseSurface(); placeLayers(); apply();bridge.islandPage?.refresh();
+    /* RRFZ #1177: a resized game (no resize event on the layer) refits the one-line Japanese */
+    if (preferences.japaneseOneLine === true) bridge.japaneseOneLineFit?.();
   };
   let surfaceTimer = 0;
   const surfaceMismatch = layout => { const dpr = Math.max(.5, Number(window.devicePixelRatio)||1); return Number.isFinite(layout?.surfaceWidth) && Number.isFinite(layout?.surfaceHeight) && (Math.abs(window.innerWidth*dpr - layout.surfaceWidth) > 80 || Math.abs(window.innerHeight*dpr - layout.surfaceHeight) > 80);
@@ -138,9 +168,9 @@
     .megulit-ruby-rows .megulit-ruby-row-chip { display:inline-flex!important; align-items:center; justify-content:center; text-align:center; min-width:24px; height:22px; padding:0 6px; border-radius:6px; border:1px solid #ffffff26; background:transparent; color:inherit; font:600 11px/1 ui-monospace,monospace; cursor:pointer; transition:background-color .15s,border-color .15s,transform .1s; }
     .megulit-ruby-rows .megulit-ruby-row-chip:active { transform:scale(.96); }
     .megulit-ruby-rows .megulit-ruby-row-chip.is-set { border-color:#c8303c99; }
-    .megulit-ruby-rows .megulit-ruby-row-chip.is-on { background:#c8303c; border-color:#c8303c; color:#fff; }
+    .megulit-ruby-rows .megulit-ruby-row-chip.is-on { background:#c8303c; border-color:#c8303c; color:var(--tome-picture-on-accent,#fff); }
     .megulit-ruby-rows .megulit-ruby-row-chip:focus-visible { outline:2px solid #c8303c; outline-offset:2px; }
-    .megulit-ruby-rows-value { font:11px ui-monospace,monospace; color:#c8303c; min-width:3ch; text-align:right; }
+    .megulit-ruby-rows-value { font:11px ui-monospace,monospace; color:var(--tome-picture-accent,#c8303c); min-width:3ch; text-align:right; }
     .megulit-ruby-rows-slider { grid-column:1/-1; width:100%; }
     body.tomoyo-game-style .sentence-window .sentence-text:not(.tomoyo-furigana) { margin-top:calc((1.95 - var(--tomoyo-gal-line-height,1.95)) * .5em)!important; margin-bottom:calc((1.95 - var(--tomoyo-gal-line-height,1.95)) * .5em)!important; } /* furigana needs room between wrapped rows even with a tight line height */
     .sentence-text .megulit-ruby-base { position:relative;display:inline-block;white-space:nowrap;vertical-align:baseline;padding-right:var(--megulit-ruby-trailing-space,0px);text-indent:0!important; } /* E259: the sentence's hanging indent (text-indent:-17px for 「) was inherited by every inline-block base and shifted its kanji left over the previous glyph: the real cause of kana/kanji overlap */ /* E257: an inline-block drops the letter-spacing after its last glyph, so the next glyph overlapped; give it back */
@@ -206,13 +236,14 @@
     body.tomoyo-gal-bound.megulit-readonly-hook .sentence-window:not(.tome-island-page) .sentence-text .char-token { -webkit-text-fill-color:transparent!important;background-image:none!important;filter:none!important;-webkit-text-stroke:0!important;text-shadow:none!important; }
     .tomoyo-gal-fields { border:1px solid #505465; border-radius:8px; padding:10px 12px; margin:14px 0; }
     .tomoyo-gal-fields legend { padding:0 5px; }
-    .tomoyo-gal-fields button { background:#343847; color:#eef1fa; border:1px solid #505465; border-radius:5px; padding:5px 8px; margin:6px 6px 0 0; cursor:pointer; }
-    .tomoyo-gal-state { margin-top:6px; color:#b5d8fc; }
+    .tomoyo-gal-fields button { background:#343847; color:var(--tome-picture-text,#eef1fa); border:1px solid #505465; border-radius:5px; padding:5px 8px; margin:6px 6px 0 0; cursor:pointer; }
+    .tomoyo-gal-state { margin-top:6px; color:var(--tome-picture-muted,#b5d8fc); }
     body.tomoyo-gal-bound .sentence-text, body.tomoyo-game-style .sentence-text { font-weight:var(--tomoyo-jp-weight,400)!important; }
     body.tomoyo-ui-translation .tomoyo-cn-output,body.tomoyo-ui-translation .tomoyo-cn-output *,body.tomoyo-game-style .tomoyo-cn-output,body.tomoyo-game-style .tomoyo-cn-output * { font-weight:var(--tomoyo-cn-weight,400)!important; font-synthesis:weight!important; font-synthesis-weight:auto!important; }
     .sentence-window.tomoyo-cn-active .sentence-text, .sentence-window.tomoyo-cn-active .tomoyo-cn-row { box-sizing:border-box!important; align-self:stretch!important; min-width:0!important; width:100%!important; margin-left:0!important; margin-right:0!important; padding-left:0!important; padding-right:0!important; border-left:0!important; border-right:0!important; text-indent:0!important; text-align:left!important; }
     .tomoyo-cn-output { margin:0!important; padding:0!important; text-indent:0!important; text-align:left!important; white-space:pre-line!important; }
     body.tomoyo-gal-bound .sentence-window .sentence-text[data-megulit-native-breaks] { white-space:pre!important; }
+    body.megulit-jp-one-line.tomoyo-gal-bound .sentence-window .sentence-text, body.megulit-jp-one-line.tomoyo-gal-bound .sentence-window .sentence-text[data-megulit-native-breaks] { white-space:nowrap!important; max-width:none!important; font-size:calc(var(--tomoyo-gal-jp-size,26px) * var(--megulit-jp-one-line-scale,1))!important; }
     .sentence-text .char-token[data-tomoyo-leading-space] { display:none!important; }
     .sentence-window.tomoyo-cn-active .sentence-text { text-indent:var(--tomoyo-jp-indent,0px)!important; }
     .tomoyo-cn-output { text-indent:var(--tomoyo-cn-indent,0px)!important; }
@@ -222,7 +253,7 @@
     body.tomoyo-game-style .sentence-text,body.tomoyo-gal-bound .sentence-text,body.tomoyo-game-style .sentence-text .char-token,body.tomoyo-gal-bound .sentence-text .char-token { -webkit-text-stroke:var(--tomoyo-gal-jp-stroke,var(--tomoyo-jp-stroke,0px)) var(--tomoyo-jp-stroke-color,#fff)!important; paint-order:stroke fill!important; text-shadow:none!important; -webkit-font-smoothing:antialiased; text-rendering:geometricPrecision; }
     body.tomoyo-game-style .tomoyo-cn-output,body.tomoyo-gal-bound .tomoyo-cn-output { -webkit-text-stroke:var(--tomoyo-gal-cn-stroke,var(--tomoyo-cn-stroke,0px)) var(--tomoyo-cn-stroke-color,#fff)!important; paint-order:stroke fill!important; text-shadow:none!important; -webkit-font-smoothing:antialiased; text-rendering:geometricPrecision; }
     .sentence-text .megulit-ruby-base[data-tomoyo-reading]::before { -webkit-text-stroke:var(--tomoyo-ruby-stroke,0px) var(--tomoyo-ruby-stroke-color,#fff)!important; paint-order:stroke fill!important; text-shadow:none!important; }
-    .tomoyo-slider-value { color:#dfc9a7; font-variant-numeric:tabular-nums; float:right; }
+    .tomoyo-slider-value { color:var(--tome-picture-reading,#dfc9a7); font-variant-numeric:tabular-nums; float:right; }
     body.tomoyo-game-style .sentence-text,body.tomoyo-gal-bound .sentence-text { font-family:var(--tomoyo-gal-jp-font)!important; }
     body.tomoyo-game-style .tomoyo-cn-output,body.tomoyo-gal-bound .tomoyo-cn-output { font-family:var(--tomoyo-gal-cn-font)!important; }
     .sentence-text .megulit-ruby-base[data-tomoyo-reading]::before { font-family:var(--tomoyo-ruby-font,"Meiryo",sans-serif)!important; font-synthesis:none; text-rendering:optimizeLegibility; -webkit-font-smoothing:antialiased; font-weight:400!important; }
@@ -525,6 +556,12 @@
       document.body.classList.toggle('megulit-inline-translation', inlineTranslation);
       bridge.textPlaceLayoutChanged?.();
     }
+    /* one-line Japanese (QQ essence 1145): no wrapping, a line that does not fit shrinks as a whole (--megulit-jp-one-line-scale) */
+    /* RRFZ #1177: refit on every apply while it is on (a larger Japanese size changes no text, so the observer never sees it) */
+    const oneLine = preferences.japaneseOneLine === true, oneLineChanged = document.body.classList.contains('megulit-jp-one-line') !== oneLine;
+    if (oneLineChanged) document.body.classList.toggle('megulit-jp-one-line', oneLine);
+    if (oneLineChanged || oneLine) bridge.japaneseOneLineFit?.();
+    if (oneLineChanged) bridge.textPlaceLayoutChanged?.();
     const insets=appearance.insets(preferences);
     root.setProperty('--tomoyo-gal-pad-x', scaled(insets.padX));
     root.setProperty('--tomoyo-gal-pad-y', scaled(insets.padY));
@@ -687,12 +724,49 @@
    const tip=document.createElement('div'); tip.className='megulit-bind-hint'; tip.dataset.noI18n=''; tip.dataset.ok=String(message.ok===true); tip.setAttribute('role','status'); tip.textContent=text;
    tip.style.cssText='position:fixed;left:50%;top:9%;transform:translateX(-50%);z-index:2147483000;max-width:min(560px,86vw);padding:10px 18px;border-radius:12px;background:rgba(18,12,14,.92);color:#f3e6da;font:500 14px/1.6 "Microsoft YaHei",sans-serif;box-shadow:0 12px 32px rgba(0,0,0,.45);pointer-events:none;transition:opacity .3s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
    document.body.append(tip); setTimeout(()=>{tip.style.opacity='0';setTimeout(()=>tip.remove(),350);},message.ok===true?2600:4500); };
+  /* #1128 (QQ essence 2026-11-24, 死に逝く君 汉化硬盘版: one sentence with two translations on screen). With translation written back
+     (embedTranslation, or E352 auto embed from a patch table) the game draws its own translation of a line and the overlay must
+     not draw a second one. One page-wide switch did that (body.megulit-embed-translation, on with each written-back line, off with
+     each line the game's font could not draw or when the embed mode went off): a line the game had already drawn translated
+     then got MeguLit's translation as well. The decision is per line now: core says for each line whether the game drew its
+     translation (embedLine.drawn); a window whose current line the game translated hides its own translation, a line the game
+     left as it was (no answer in time, unreadable, font without the glyphs) shows MeguLit's. A line with no answer yet follows
+     the page-wide switch as before. */
+  const embedLines=new Map(),embedKey=s=>String(s||'').replace(/<r[^<>]*>|<\/r>/g,'').replace(/[^\p{L}\p{N}]/gu,'');let embedOn=false,embedFrame=0;
+  const embedFor=text=>{const k=embedKey(text);if(!k)return undefined;if(embedLines.has(k))return embedLines.get(k);
+    /* the window's line may lack the name the game wrote back with it (or carry one it did not): a long enough end match is the same line */
+    if(k.length>=4)for(const [s,v] of embedLines)if(s.length>=4&&(s.endsWith(k)||k.endsWith(s)))return v;return undefined;};
+  const embedSync=()=>{embedFrame=0;for(const w of document.querySelectorAll('.sentence-window')){const s=w.querySelector('.sentence-text:not(.megulit-old-line)'),v=s?embedFor(s.textContent):undefined;
+    w.classList.toggle('megulit-game-translated',v===true||v===undefined&&embedOn);}};
+  function embedTranslated(message){
+    if(!document.getElementById('megulit-embed-translation-style')){const st=document.createElement('style');st.id='megulit-embed-translation-style';
+     st.textContent='.sentence-window.megulit-game-translated .tomoyo-cn-output{display:none!important}';document.head.append(st);}
+    if(message.embedLine&&typeof message.embedLine.source==='string'){const k=embedKey(message.embedLine.source);if(k){embedLines.delete(k);embedLines.set(k,message.embedLine.drawn===true);if(embedLines.size>400)embedLines.delete(embedLines.keys().next().value);}}
+    if(typeof message.embedTranslating==='boolean'&&message.embedTranslating!==embedOn){embedOn=message.embedTranslating;document.body.classList.toggle('megulit-embed-translation',embedOn);
+     /* the mode went off: lines from now on are the game's own text; the line on screen keeps what the game drew for it.
+        A per-line hide reply (embedLine with drawn:false) also says embedTranslating:false but the mode stays: the other lines'
+        results are kept (Codex #1268: A drawn, B hidden, C drawn left B without its result and hid its overlay) */
+     if(!embedOn&&!message.embedLine){const cur=document.querySelector('.sentence-window.tomoyo-hook-reader .sentence-text:not(.megulit-old-line)')||document.querySelector('.sentence-window .sentence-text:not(.megulit-old-line)'),keep=cur?embedFor(cur.textContent):undefined,k=cur?embedKey(cur.textContent):'';
+      embedLines.clear();if(k&&keep!==undefined)embedLines.set(k,keep);}}
+    embedSync();if(!embedFrame){embedFrame=requestAnimationFrame(embedSync);setTimeout(embedSync,160);}
+  }
+  bridge.embedTranslatedSync=embedSync;
+  /* Codex #1268: the reader may paint a new line well after the status that decided it (cs2 / krkr / renpy / ocr wait up to 1.2 s
+     for the page report), so the per-line decision is taken again whenever a sentence window's content changes */
+  if(typeof MutationObserver==='function'){let embedWatch=0;new MutationObserver(records=>{if(embedWatch||!(embedOn||embedLines.size))return;
+   if(!records.some(r=>(r.target.nodeType===1?r.target:r.target.parentElement)?.closest?.('.sentence-window')))return;
+   embedWatch=requestAnimationFrame(()=>{embedWatch=0;embedSync();});}).observe(document.documentElement,{subtree:true,childList:true,characterData:true});}
+  /* Codex #1268: the game session ended: its lines' results and the page switch belong to it, not to the next game */
+  const embedReset=()=>{embedLines.clear();embedOn=false;document.body.classList.remove('megulit-embed-translation');
+   for(const w of document.querySelectorAll('.sentence-window.megulit-game-translated'))w.classList.remove('megulit-game-translated');};
+  bridge.embedTranslatedReset=embedReset;
   bridge.galStatus = message => {
     if (typeof message.hookSourcePreview === 'boolean') bridge.setHookSourcePreview?.(message.hookSourcePreview);
     if ('hookSource' in message || message.type==='gameClosed') {
       const page=!!message.hookSource && ['saya-page-ocr','saya-script-read'].includes(message.hookSourceEngine);
       document.body.classList.toggle('megulit-saya-page',page);
       if(page)placeLayers();
+      if(message.type==='gameClosed'||message.hookSource===null)embedReset();
     }
     bridge.cardinalPair?.source(message);
     if(message?.type==='modeRequest'){if(window.__tomoyoMode?.requestToggle)window.__tomoyoMode.requestToggle();else send({type:'galToggleMode'});return;}
@@ -700,6 +774,8 @@
     if(typeof message.hookActive==='boolean'){bridge.hookActive=message.hookActive;if(!message.hookActive)bridge.hookSourceText='';}
     if(typeof message.hookSource==='string'){bridge.hookSourceText=message.hookSource;bridge.hookSpeaker=typeof message.hookSpeaker==='string'?message.hookSpeaker:'';
      }
+    /* a name the game drew just after its line (core noteAuxName): the current line's speaker, and its log row */
+    else if(message.hookSpeakerLate&&typeof message.hookSpeaker==='string'&&message.hookSpeaker){bridge.hookSpeaker=message.hookSpeaker;bridge.onLateSpeaker?.(message.hookSpeaker);}
     if(message.hookRubyDict&&typeof message.hookRubyDict==='object')bridge.gameRuby=message.hookRubyDict;
     /* Borrowed-code (Chinese patch) text was dropped: say why in the sentence window; the next real line clears it. */
     if(message.hookNotice){let n=document.querySelector('.megulit-hook-notice');const host=document.querySelector('.sentence-window');if(host&&!n){n=document.createElement('div');
@@ -710,9 +786,7 @@
     if(typeof message.scriptSource==='boolean'){document.body.classList.toggle('megulit-script-source',message.scriptSource);if(!document.getElementById('megulit-script-source-style')){
      const st=document.createElement('style');st.id='megulit-script-source-style';st.textContent='.megulit-script-toggle{display:none!important}body.megulit-script-source .megulit-script-toggle{display:flex!important}.megulit-script-hint{display:none;margin:0 0 8px;padding:8px 10px;border-radius:8px;background:rgba(92,184,120,.1);color:#bfe8c8;font-size:12px;line-height:1.5}body.megulit-script-source .megulit-script-hint{display:block}';
      document.head.append(st);}}
-    if(typeof message.embedTranslating==='boolean'){document.body.classList.toggle('megulit-embed-translation',message.embedTranslating);if(!document.getElementById('megulit-embed-translation-style')){
-     const st=document.createElement('style');st.id='megulit-embed-translation-style';st.textContent='body.megulit-embed-translation .tomoyo-cn-output{display:none!important}';
-     document.head.append(st);}}
+    if(message.embedLine||typeof message.embedTranslating==='boolean'||typeof message.hookSource==='string')embedTranslated(message);
     if(message.hookMessage)bridge.hookMessage=message.hookMessage;if(message.waitMarkerMessage){bridge.waitMarkerMessage=message.waitMarkerMessage;if(dialogFields?.waitMarkerState)dialogFields.waitMarkerState.textContent=message.waitMarkerMessage;
      }
     if(message.hookThreads)bridge.hookThreads=message.hookThreads;
@@ -808,6 +882,7 @@
       <small>点游戏或按空格补全当前句；按住 Ctrl 快速显示</small>
       <label>显示内容<select name="galDisplay"><option value="bilingual">日文＋假名／中文</option><option value="japanese">仅日文＋假名</option><option value="chinese">仅中文 · 接近汉化版</option><option value="bilingual-en">日文＋假名／英文</option><option value="english">仅英文</option><option value="none">不显示（只看游戏文本框）</option></select></label>
       <label><input name="galTranslationInline" type="checkbox"> 中文紧随日文</label>
+      <label title="日文不换行；一行放不下时整行缩小字号"><input name="galJapaneseOneLine" type="checkbox"> 日文原文只占一行</label>
       <div class="tomoyo-cn-grid tomoyo-type-sizes"><label>中文字号<input name="galChineseSize" type="number" min="12" max="60"></label></div>
       <div class="tomoyo-cn-grid"><label>未读渐变<input name="galTextGradient" type="checkbox"></label><label>已读渐变<input name="galReadTextGradient" type="checkbox"></label><label>未读渐变上色<input name="galTextGradientTop" type="color"></label><label>未读渐变下色<input name="galTextGradientBottom" type="color"></label><label>已读渐变上色<input name="galReadTextGradientTop" type="color"></label><label>已读渐变下色<input name="galReadTextGradientBottom" type="color"></label><label>未读渐变起点（%）<input name="galTextGradientStart" type="number" min="0" max="95" step="1"></label><label>已读渐变起点（%）<input name="galReadTextGradientStart" type="number" min="0" max="95" step="1"></label></div>
       <div class="tomoyo-cn-grid"><label>文字颜色<input name="galTextColor" type="color"></label><label>已读文字颜色<input name="galReadTextColor" type="color"></label><label>文字阴影<select name="galShadow"><option value="outline">细描边 · 适合复杂背景</option><option value="soft">柔和阴影</option><option value="none">无阴影</option></select></label></div>
@@ -899,7 +974,7 @@
      typewriterSpeed:'galTypewriterSpeed', japaneseFont:'galJapaneseFont', chineseFont:'galChineseFont', rubyFont:'galRubyFont', japaneseOutline:'galJapaneseOutline',
      chineseOutline:'galChineseOutline', japaneseOutlineColor:'galJapaneseOutlineColor', chineseOutlineColor:'galChineseOutlineColor', japaneseOutlineWidth:'galJapaneseOutlineWidth',
      rubyOutline:'galRubyOutline', rubyOutlineColor:'galRubyOutlineColor', rubyOutlineWidth:'galRubyOutlineWidth', chineseOutlineWidth:'galChineseOutlineWidth',
-     style:'galStyle', display:'galDisplay', translationInline:'galTranslationInline', translationSize:'galChineseSize', textColor:'galTextColor', shadow:'galShadow', autoScale:'galAutoScale', lineHeight:'galLineHeight',
+     style:'galStyle', display:'galDisplay', translationInline:'galTranslationInline', japaneseOneLine:'galJapaneseOneLine', translationSize:'galChineseSize', textColor:'galTextColor', shadow:'galShadow', autoScale:'galAutoScale', lineHeight:'galLineHeight',
      translationLineHeight:'galTranslationLineHeight', japaneseSpacingPx:'galJapaneseSpacingPx', chineseSpacingPx:'galChineseSpacingPx', rubyScale:'galRubyScale',
      rubyOffsetX:'galRubyOffsetX',rubyOffsetY:'galRubyOffsetY',rubyRowOffsets:'galRubyRowOffsets',rubyRowOffsetsX:'galRubyRowOffsetsX',embedTranslation:'galEmbedTranslation',
      gap:'galGap', translationWidth:'galTranslationWidth', paddingX:'galPaddingX', paddingY:'galPaddingY', autoGameStyle:'galAutoGameStyle', maskColor:'galMaskColor',

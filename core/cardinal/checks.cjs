@@ -24,28 +24,47 @@ const menuOpen=s=>String(s.body||'').includes('megulit-menu-open');
 const opts=t=>({...T0,...(t||{})});
 const fed=run=>(run.steps||[]).filter(st=>st.hb?.type==='hookSource');
 
-/* the dialogue lines of a run: each hookSource with its first record, and the samples taken while it was the reader's line.
-   A line counts once it is the reader's line for lineMs; lines of a skip burst (the next record within burstMs, Ctrl held) only pass by */
-function expectedLines(run,t){t=opts(t);const steps=fed(run).filter(st=>st.line!=null);
- return steps.filter((st,i)=>norm(st.text)&&!(steps[i+1]&&steps[i+1].t-st.t<t.burstMs)&&!(i>0&&st.t-steps[i-1].t<t.burstMs));}
+/* 2026-11-27 (ISLAND, 千恋＊万花 cold runs: 120 and 104 lines on the tape, not one scored) a record is a new line only when its text is
+   not one of the last REPEAT lines: ISLAND's CS2 stream sends the line it draws four times, and the line two ahead once before it (the
+   script reads ahead), so every reading-pace record had another within burstMs and the whole tape looked like a Ctrl burst */
+const REPEAT=8,AHEAD=4;
+function newLines(run){const out=[],recent=[];
+ for(const st of fed(run)){if(st.line==null)continue;if(!norm(st.text))continue;const k=String(st.text).replace(/\s+/g,'');if(recent.includes(k))continue;recent.push(k);if(recent.length>REPEAT)recent.shift();out.push(st);}
+ return out;}
+/* the reader's line for a record: the record itself, or the line core made of it. 千恋＊万花's EmbedKrkrZ record carries the sentence
+   four times and its Chinese after it (「お客さんってば」「お客さんってば」…「先生您醒醒」…) and core shows 「お客さんってば」: taken when the
+   record starts with the reader's line and goes on with it again or with no Japanese character next (never a cut-off prefix) */
+function sameLine(source,text){const a=String(source||'').replace(/\s+/g,''),b=String(text||'').replace(/\s+/g,'');if(!norm(a))return false;if(norm(a)===norm(b))return true;
+ if(!b.startsWith(a))return false;const rest=b.slice(a.length);return rest.startsWith(a)||!JP.test(rest[0]);}
+/* the dialogue lines of a run: each new line with its first record, and the samples taken while it was the reader's line.
+   A line counts once it is the reader's line for lineMs; lines of a skip burst (the next new line within burstMs, Ctrl held) only pass by */
+function expectedLines(run,t){t=opts(t);const steps=newLines(run);
+ return steps.filter((st,i)=>!(steps[i+1]&&steps[i+1].t-st.t<t.burstMs)&&!(i>0&&st.t-steps[i-1].t<t.burstMs));}
 function deliveryClock(run){const records=run.o.sourceEpisodes;if(!Array.isArray(records))return {source:'legacy-source-transitions',reliable:false};
  const sent=(run.steps||[]).map((st,step)=>({st,step})).filter(x=>x.st.hb?.type==='hookSource');let previous=-Infinity;const seen=new Set();
  if(records.length!==sent.length)return {source:'invalid-delivery',reliable:false,why:'source delivery count mismatch'};
  for(let i=0;i<sent.length;i++){const {st,step}=sent[i],record=records[i];if(!record||record.step!==step||!Number.isInteger(record.line)||record.line!==st.line||seen.has(record.line)||!Number.isFinite(record.at)||record.at<0||record.at<previous||record.text!==st.hb.text)return {source:'invalid-delivery',reliable:false,why:'source delivery identity/order/text mismatch'};seen.add(record.line);previous=record.at;}
  return {source:'measured-delivery',reliable:true};}
-function lines(run,t){t=opts(t);const o=run.o,steps=fed(run).filter(st=>st.line!=null),episodes=o.sourceEpisodes;
+function lines(run,t){t=opts(t);const o=run.o,episodes=o.sourceEpisodes;
  const timeOf=st=>Array.isArray(episodes)?episodes.find(e=>e.line===st.line&&(e.step===undefined||e.step===(run.steps||[]).indexOf(st)))?.at:st.t;
  const all=(o.samples||[]).filter(s=>!menuOpen(s)),out=[];if(Array.isArray(episodes)&&!deliveryClock(run).reliable)return out;
  // Old observations have no replay delivery clock. Consume each observed source transition at most once.
  if(!Array.isArray(episodes)){const groups=[];for(const sample of all){const key=norm(sample.hookSource);if(groups.at(-1)?.key!==key)groups.push({key,samples:[]});groups.at(-1).samples.push(sample);}let cursor=0;
-  for(const st of expectedLines(run,t)){const at=groups.findIndex((g,i)=>i>=cursor&&g.key===norm(st.text));if(at<0)continue;cursor=at+1;const samples=groups[at].samples;
+  for(const st of expectedLines(run,t)){const at=groups.findIndex((g,i)=>i>=cursor&&sameLine(g.samples[0].hookSource,st.text));if(at<0)continue;cursor=at+1;const samples=groups[at].samples;
    if(samples.at(-1).at-samples[0].at>=t.lineMs)out.push({line:st.line,text:st.text,t:st.t,from:samples[0].at,to:samples.at(-1).at,samples});}return out;}
- for(const st of expectedLines(run,t)){const index=steps.indexOf(st),next=steps[index+1],start=timeOf(st),end=next?timeOf(next):Infinity;
-  const l={line:st.line,text:st.text,t:st.t,from:start,to:end,samples:[]};if(!Number.isFinite(start)||next&&!Number.isFinite(end))continue;
-  let run2=[];for(const sample of all){if(sample.at<start||sample.at>=end)continue;
-   if(norm(sample.hookSource)&&norm(sample.hookSource)===norm(l.text))run2.push(sample);
-   else if(run2.length){if(run2.at(-1).at-run2[0].at>=t.lineMs)break;run2=[];}}
-  if(run2.length&&run2.at(-1).at-run2[0].at>=t.lineMs){l.samples=run2;out.push(l);}}
+ /* the reader may take the line after its record (ISLAND shows a line when the game draws it, up to two records later): the line is
+    looked for from its record until the reader shows a later line, or AHEAD new lines later */
+ /* 2026-11-27 (ISLAND: the game draws a line at its page record, up to two records after the line came; the last reading-pace lines were
+    drawn after Ctrl was held) a line the reader had neither held nor left when the Ctrl span began (o.fastFrom,
+    core/cardinal/fast-forward.cjs) was shown at Ctrl pace: it is not scored, like the lines of the span (out.intoFast) */
+ const news=newLines(run),fastFrom=Number.isFinite(o.fastFrom)?o.fastFrom:Infinity;out.intoFast=new Set();
+ for(const st of expectedLines(run,t)){const k=news.indexOf(st),later=news.slice(k+1),start=timeOf(st),stop=later[AHEAD-1]?timeOf(later[AHEAD-1]):Infinity;
+  const l={line:st.line,text:st.text,t:st.t,from:start,to:stop,samples:[]};if(!Number.isFinite(start)||later[AHEAD-1]&&!Number.isFinite(stop))continue;
+  let run2=[],moved=false;for(const sample of all){if(sample.at<start)continue;if(sample.at>=stop)break;
+   if(sameLine(sample.hookSource,st.text))run2.push(sample);
+   else{if(run2.length){if(run2.at(-1).at-run2[0].at>=t.lineMs)break;run2=[];}if(later.some(x=>sameLine(sample.hookSource,x.text)&&!sameLine(sample.hookSource,st.text))){moved=true;break;}}}
+  if(run2.length&&run2.at(-1).at-run2[0].at>=t.lineMs){l.samples=run2;l.source=st.text;l.text=String(run2[0].hookSource);l.to=run2.at(-1).at;out.push(l);}
+  else if(!moved&&start<fastFrom&&stop>fastFrom)out.intoFast.add(st.line);}
  return out;}
 
 /* per line: 1 the Japanese row is there and clickable, 2 it keeps its place (the Chinese under it, the row's y does not move),
@@ -124,11 +143,26 @@ function clears(run,t,ls){t=opts(t);const name=run.name||'run',steps=run.steps||
   if(hit){stale++;if(bad.length<6)bad.push(name+' line '+cur.line+' still shows 「'+ls[hit.j].text.slice(0,16)+'」 at y '+hit.y);}}
  return {bad,n,stale};}
 
+/* 2026-11-26 (オルフレール cold run: both options ruled not clickable) where an option's click goes. Two designs, both clickable:
+     MeguLit takes it   the option takes pointer input and lies in a capturing hit region (GalWindowBridge passes it to the reader)
+     the game takes it  web/reader/modules/choice-overlay.js: ruby and translation over the game's own option, pointer-events none, its
+                        box sent as a pass region (web/reader/modules/interaction.js, 2026-11-15) so the window lets the click
+                        through to the game's button; it must not also lie in a capturing region, which would swallow the click
+   An option with pointer none and no pass region, or with pointer input and no capturing region, reaches nothing it can act on */
+const within=(rect,h)=>{const cx=rect.x+rect.w/2,cy=rect.y+rect.h/2;return cx>=h.x-1&&cx<=h.x+h.width+1&&cy>=h.y-1&&cy<=h.y+h.height+1;};
+function reaches(x,hits){const hs=Array.isArray(hits)?hits:[],capture=hs.filter(h=>h&&h.pass!==true),pass=hs.filter(h=>h&&h.pass===true);
+ if(x.pointer!=='none')return capture.some(h=>within(x.rect,h));
+ return pass.some(h=>within(x.rect,h))&&!capture.some(h=>within(x.rect,h));}
 /* choices: every set of options core offered the reader (o.choiceOffers: a reader event with hookChoices) is visible and clickable
    within choiceMs, or the game draws them itself (a KiriKiri choice frame the script keeps: o.krkr.choice ui 'choice') */
 function choices(run,t){t=opts(t);const name=run.name||'run',o=run.o,bad=[];let n=0,ok=0,unobserved=0;
  const textKey=value=>String(value??'').normalize('NFKC').replace(/\s+/g,'');
- for(const c of o.choiceOffers||[]){n++;
+ /* 2026-11-26 an offer whose whole window fell while the reader page did not answer (core/cardinal/responsive.cjs) and has no sample:
+    what the player saw is unknown; it is not counted and makes the choice observation unreliable (unanswered) */
+ const quiet=require('./responsive.cjs').spans(o);let unanswered=0;
+ for(const c of o.choiceOffers||[]){
+  if(Number.isFinite(c?.at)&&!(o.samples||[]).some(s=>s.at>=c.at&&s.at<=Math.min(c.at+t.choiceMs,c.until??Infinity))&&require('./responsive.cjs').during(quiet,c.at,c.at+t.choiceMs)){unanswered++;if(bad.length<6)bad.push(name+' @'+c.at+' '+c.n+' options offered while the reader page did not answer (no sample): unobserved');continue;}
+  n++;
   if(!Number.isSafeInteger(c.n)||c.n<1||!Number.isFinite(c.at)||c.until!=null&&(!Number.isFinite(c.until)||c.until<c.at)){bad.push(name+' invalid choice offer');unobserved++;continue;}
   const expected=Array.isArray(c.texts)?c.texts:null;
   if(expected&&(expected.length!==c.n||expected.some(text=>typeof text!=='string'||!textKey(text)))){bad.push(name+' invalid choice source texts');unobserved++;continue;}
@@ -136,7 +170,7 @@ function choices(run,t){t=opts(t);const name=run.name||'run',o=run.o,bad=[];let 
   const good=w.some(s=>{const sh=(s.choices||[]).filter(x=>x.shown);
    const observed=sh.length>0&&sh.every(x=>typeof x.translationRequired==='boolean'&&(!expected||typeof x.sourceText==='string'));
    if(observed)measured=true;if(sh.length!==c.n||!observed)return false;
-   return sh.every((x,i)=>x.rect&&['x','y','w','h'].every(key=>Number.isFinite(x.rect[key]))&&x.rect.w>0&&x.rect.h>0&&x.pointer!=='none'&&inside({rect:x.rect},s.hitRegions)&&(!expected||textKey(x.sourceText)===textKey(expected[i]))&&(!x.translationRequired||x.translationShown===true&&typeof x.translation==='string'&&!!x.translation.trim()));});
+   return sh.every((x,i)=>x.rect&&['x','y','w','h'].every(key=>Number.isFinite(x.rect[key]))&&x.rect.w>0&&x.rect.h>0&&reaches(x,s.hitRegions)&&(!expected||textKey(x.sourceText)===textKey(expected[i]))&&(!x.translationRequired||x.translationShown===true&&typeof x.translation==='string'&&!!x.translation.trim()));});
   if(!measured&&w.some(s=>(s.choices||[]).some(x=>x.shown)))unobserved++;
   if(good)ok++;else if(bad.length<6)bad.push(name+' @'+c.at+' '+c.n+' options not all visible, clickable, source-matched and translated when enabled');}
  /* the game's options were on screen (the window bridge found them: hook-events 'choice ocr found found=<n>', n >= 1; one choice's
@@ -146,8 +180,14 @@ function choices(run,t){t=opts(t);const name=run.name||'run',o=run.o,bad=[];let 
  for(const l of o.hookEvents||[]){const m=/ choice ocr found found=[1-9]\d* boxes=(\[.*?\]) missed=/.exec(l);if(!m)continue;const at=Date.parse(String(l).slice(0,24))-(o.t0||0);if(!Number.isFinite(at)||at-lastAsk<t.choiceMs)continue;lastAsk=at;
   /* given to the reader within choiceMs, or still there from before (the bridge reports one choice again and again) */
   if(offered.some(c=>c.at<=at+t.choiceMs&&(c.until==null||c.until>=at-200)))continue;n++;if(bad.length<6)bad.push(name+' @'+at+' options '+m[1].slice(0,60)+' never reached the reader');}
+ /* 2026-11-26 options the game's screen showed (o.screenChoices: the cold test's own OCR of the choice screen, core/cardinal/timeline.cjs
+    screenRow), counted like the bridge's OCR above: given to the reader within choiceMs or still there from before, else unseen by the
+    player. One already counted above within choiceMs is not counted twice */
+ const asked=[];for(const l of o.hookEvents||[]){if(/ choice ocr found found=[1-9]/.test(l)){const at=Date.parse(String(l).slice(0,24))-(o.t0||0);if(Number.isFinite(at))asked.push(at);}}
+ for(const sc of o.screenChoices||[]){const at=sc?.at;if(!Number.isFinite(at)||!Array.isArray(sc.texts)||!sc.texts.length)continue;if(asked.some(a=>Math.abs(a-at)<t.choiceMs))continue;
+  if(offered.some(c=>c.at<=at+t.choiceMs&&(c.until==null||c.until>=at-200)))continue;n++;if(bad.length<6)bad.push(name+' @'+at+' options on the game screen ('+sc.texts.map(x=>String(x).slice(0,24)).join(' / ')+') never reached the reader');}
  for(const c of o.krkr?.choice||[]){n++;if(c.ui==='choice')ok++;else if(bad.length<6)bad.push(name+' '+c.mark+' choice frame not kept for the game');}
- return {bad,n,ok,unobserved,reliable:unobserved===0};}
+ return {bad,n,ok,unobserved,unanswered,reliable:unobserved===0&&unanswered===0};}
 
 /* the original showing through: the bridge's own hide check (hookVisual stage=hidden, read back by core/self-check.cjs), a dialogue
    record the game drew visible while core's hide was on (o.hidden), and every line after the hide was given up or read mode came on */
@@ -156,14 +196,28 @@ function leaks(run,t,ls){t=opts(t);const name=run.name||'run',o=run.o,bad=[];ls=
  const h=o.hidden||{lines:0,visible:0},nativeObserved=require('./native-hide.cjs').validCounts(h);const off=offSpans(run,t);
  /* a line shown while the hide was off (disabled, given way) or the reader was in read mode: the original showed */
  const during=ls.filter(l=>{const a=l.samples[0].at,b=l.samples.at(-1).at;return off.some(s=>s.from<b&&s.to>a);});
- const readObserved=(o.samples||[]).some(s=>s.readMode===true||s.hookProfile==='read');
- const failed=visible>0||nativeObserved&&h.visible>0||during.length>0||readObserved||off.length>0;
- const observed=failed||checked>=4||nativeObserved;
- const rates=[checked&&visible?visible/checked:0,nativeObserved?h.visible/h.lines:0,ls.length?during.length/ls.length:0,readObserved||off.length&&!during.length?1:0];
+ /* 2026-11-26 (owner via 261126总指挥: 按屏幕上原文是不是真被藏住判，不按 profile 名字判): the Hook mode 'read' (读取原文) is the
+    only mode of a read-only stream. With the hide on AND the bridge's own confirmation on the tape that the selected stream's
+    original is hidden (HookBridge GdiHideHit: the selected thread listed hideOnly, "gdi hide confirmed … hide-only"), its samples
+    are not read mode. Without that confirmation, or with the hide off, 'read' stays an observed manual read, as before. */
+ const hideConfirmed=(run.steps||[]).some(st=>st?.hb?.type==='hookThreads'&&(st.hb.hookThreads||[]).some(x=>x&&x.selected===true&&x.hideOnly===true));
+ const readObserved=(o.samples||[]).some(s=>s.readMode===true||s.hookProfile==='read'&&!(s.hookHide===true&&hideConfirmed));
+ /* 2026-11-26 the real screen (core/cardinal/screen-evidence.cjs: OCR of captures against the hook's line), a second evidence of either kind */
+ const sc=require('./screen-evidence.cjs').valid(o.screen)?o.screen:null,screenVisible=!!sc&&sc.state==='visible',screenObserved=!!sc&&sc.state!=='unconfirmed';
+ const failed=visible>0||nativeObserved&&h.visible>0||during.length>0||readObserved||off.length>0||screenVisible;
+ /* the bridge's confirmation that the selected stream's original is hidden, while the reader had the hide on, is an observation of the hide too */
+ const confirmedHidden=hideConfirmed&&(o.samples||[]).some(s=>s.hookHide===true);
+ const observed=failed||checked>=4||nativeObserved||confirmedHidden||screenObserved;
+ const rates=[checked&&visible?visible/checked:0,nativeObserved?h.visible/h.lines:0,ls.length?during.length/ls.length:0,readObserved||off.length&&!during.length?1:0,screenVisible?sc.visible/sc.usable:0];
  if(visible)bad.push(name+' hide check read Japanese on '+visible+'/'+checked+' lines');if(nativeObserved&&h.visible)bad.push(name+' '+h.visible+'/'+h.lines+' dialogue records drawn visible while hidden');
+ if(screenVisible)for(const i of (sc.items||[]).filter(i=>i.verdict==='visible').slice(0,4))bad.push(name+' screen '+(i.name||'@'+i.at)+' shows the original: OCR 「'+String(i.read||'').slice(0,30)+'」 ~ 「'+String(i.text||'').slice(0,30)+'」');
  for(const l of during.slice(0,4))bad.push(name+' line '+l.line+' shown while the hide was off ('+(off.find(s=>s.from<l.samples.at(-1).at&&s.to>l.samples[0].at)?.why||'')+')');
- if(!observed)bad.push(name+' original visibility unobserved: no valid native dialogue records or four distinct hide checks');
- return {bad,rate:observed?Math.min(1,Math.max(...rates)):1,observed,checked,visible,records:h,nativeObserved,readObserved,during:during.length,off};}
+ /* 2026-11-26 state says it in one word: visible (the original showed), hidden (an observation that it was hidden), unconfirmed (隐藏未确认:
+    nothing on the tape says either way; the score stays 0, it is not a pass) */
+ const state=failed?'visible':observed?'hidden':'unconfirmed';
+ if(readObserved)bad.push(name+' the reader was in read mode (the original is read, not hidden)');if(off.length&&!during.length)bad.push(name+' the hide was off ('+off.map(s=>s.why).filter(Boolean).slice(0,3).join(', ')+')');
+ if(!observed)bad.push(name+' hide unconfirmed (隐藏未确认): no valid native dialogue records, four distinct hide checks, a hide-only confirmation of the selected stream or '+require('./screen-evidence.cjs').MIN_FRAMES+' usable screen pictures');
+ return {bad,rate:observed?Math.min(1,Math.max(...rates)):1,observed,state,hideConfirmed,screen:sc?{state:sc.state,usable:sc.usable,visible:sc.visible,hidden:sc.hidden}:null,checked,visible,records:h,nativeObserved,readObserved,during:during.length,off};}
 /* when the original could show, on the run's clock: from a disable / probeHide off / give way until core enables again, and from a switch
    to read mode until the switch away from it; a span still open runs to the end */
 /* the kernel's preflight (hide.preflight: the original shown once and checked before the hide, hook-events 'check baseline') is a
@@ -179,4 +233,4 @@ function offSpans(run,t){t=opts(t);const o=run.o,ev=[];const at=l=>Date.parse(St
  for(const k of Object.keys(open))if(open[k])spans.push({...open[k],to:end});
  return spans.filter(s=>!(s.to-s.from<=t.preflightMs&&checks.some(c=>Math.abs(c-s.from)<=300)));}
 
-module.exports={T0,JP,norm,jpGlyphs,lineGlyphs,inside,expectedLines,deliveryClock,lines,perLine,white,flashes,hold,readMode,calibration,clears,choices,leaks,offSpans};
+module.exports={reaches,T0,JP,norm,sameLine,newLines,jpGlyphs,lineGlyphs,inside,expectedLines,deliveryClock,lines,perLine,white,flashes,hold,readMode,calibration,clears,choices,leaks,offSpans};

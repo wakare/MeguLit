@@ -37,7 +37,7 @@ choice('dictionary','contextProvider','上下文解释来源（需自备 AI 的 
  [option('deepseek','DeepSeek（推荐，性价比高）','DeepSeek (recommended, great value)','DeepSeek（推奨・高コスパ）'),option('follow','跟随翻译引擎','Follow translation engine','翻訳エンジンに合わせる'),
  option('gpt','OpenAI / 自定义','OpenAI / custom','OpenAI / カスタム'),option('gemini','Gemini'),...['qwen','kimi','glm'].map(name=>option(name,require('../core/lookup-models.cjs').titles[name]))]);
 choice('dictionary','lookupProvider','点读解释来源','Lookup explanations','辞書解説の取得先',[option('local','本地辞书','Local dictionary','ローカル辞書'),option('moji','MOJi 辞書（联网，可登录账号）',
- 'MOJi dictionary (online, sign-in supported)','MOJi 辞書（オンライン・ログイン可）'),option('follow','跟随翻译引擎','Follow translation engine','翻訳エンジンに合わせる'),option('gpt','OpenAI / 自定义',
+ 'MOJi dictionary (online, sign-in supported)','MOJi 辞書（オンライン・ログイン可）'),option('weblio','Weblio 辞書（联网，国語辞典 + 日中辞典）','Weblio (online, Japanese and Japanese-Chinese dictionaries)','Weblio 辞書（オンライン・国語辞典と日中辞典）'),option('follow','跟随翻译引擎','Follow translation engine','翻訳エンジンに合わせる'),option('gpt','OpenAI / 自定义',
  'OpenAI / custom','OpenAI / カスタム'),option('deepseek','DeepSeek'),option('gemini','Gemini'),...['qwen','kimi','glm'].map(name=>option(name,require('../core/lookup-models.cjs').titles[name]))]);
 for(const name of Object.keys(require('../core/lookup-models.cjs').presets)){field('dictionary',`lookupProfiles.${name}.baseUrl`,`${name} · AI 释义服务地址`,`${name} · AI explanation URL`,
  `${name} · AI 解説 API`);field('dictionary',`lookupProfiles.${name}.model`,`${name} · AI 释义模型`,`${name} · AI explanation model`,`${name} · AI 解説モデル`);}
@@ -64,6 +64,7 @@ for(const[key,zh,en,ja]of [['textColor','未读文字颜色','Unread text color'
 choice('text','display','显示内容','Displayed text','表示内容',[option('bilingual','日文与译文','Japanese and translation','日本語と翻訳'),option('japanese','仅日文','Japanese only',
  '日本語のみ'),option('chinese','仅译文','Translation only','翻訳のみ')]);
 bool('text','translationInline','中文紧随日文','Continue Chinese after Japanese','中国語訳を日本語の後に続ける');
+bool('text','japaneseOneLine','日文原文只占一行（放不下时整行缩小）','Keep the Japanese on one line (shrink to fit)','日本語原文を1行に収める（収まらない場合は縮小）');
 choice('text','japaneseFont','日文字体','Japanese font','日本語フォント',['originalGothic','originalMincho','yuMincho','yuGothic','meiryo'].map(v=>option(v,...({originalGothic:['游戏原字体（黑体）',
  'Original game sans','ゲームのゴシック体'],originalMincho:['游戏原字体（明朝）','Original game serif','ゲームの明朝体'],yuMincho:['游明朝','Yu Mincho','游明朝'],yuGothic:['游ゴシック','Yu Gothic',
  '游ゴシック'],meiryo:['メイリオ','Meiryo','メイリオ']}[v]))));
@@ -163,7 +164,8 @@ num('reader','history_line_height','对话记录行高','Dialogue history line s
 // Home text settings use the same font catalogues as Alt+T (16 / 17 / 18 / 24 built-in options) and also cover English (E215).
 {const {fontOptions}=require('../core/game-style.js'),named={originalGothic:['游戏原字体（黑体）','Original game sans','ゲームのゴシック体'],originalMincho:['游戏原字体（明朝）','Original game serif',
  'ゲームの明朝体'],patch:['游戏译文字体 font.ttf','Game translation font','ゲームの翻訳フォント'],round:['圆体','Rounded','丸ゴシック'],gothic:['黑体','Sans','ゴシック'],mincho:['明朝','Serif','明朝'],
- inherit:['跟随正文','Follow main text','本文に合わせる']};
+ inherit:['跟随正文','Follow main text','本文に合わせる'],
+ notoSansJP:['Noto Sans JP（自带）','Noto Sans JP (bundled)','Noto Sans JP（同梱）'],notoSerifJP:['Noto Serif JP（自带）','Noto Serif JP (bundled)','Noto Serif JP（同梱）']};
  const options=key=>fontOptions[key].map(([id,family])=>named[id]?option(id,...named[id]):option(id,family));
  for(const key of ['japaneseFont','chineseFont','rubyFont'])fields.find(f=>f.scope==='text'&&f.key===key).options=options(key);
  choice('text','englishFont','英文字体','English font','英語フォント',options('englishFont'));

@@ -12,7 +12,8 @@
    overlay; a game whose capture failed stays on the overlay until it restarts. */
 const path = require('node:path');
 const NAME_PLATE = /^\s*[\[【［][^\]】］]{1,16}[\]】］]\s*/;
-const { CaptureCompositor, strip } = require('../services/capture-compositor.cjs');
+const speakerless = t => String(t || '').replace(NAME_PLATE, '').replace(/^[^\s「『“"（(：:]{1,12}[：:]\s*/, '').replace(/^[^\s「『“"（(：:]{1,12}(?=[「『“"（(])/, '');
+const { CaptureCompositor, strip, rubyToStripped } = require('../services/capture-compositor.cjs');
 
 /* ③ records: game-screen px → client px (engine viewport, else aspect fit centred), as core/text-paths.cjs does. */
 function rectsToClient(rec, cw, ch) {
@@ -116,13 +117,22 @@ class CompositorHost {
     this.cc.send({ t: 'line', id: Number(m.seq) || 0, text: chars.join(''), expected: marks, plain, marks: 'middle-dot' });
   }
   remember(id, text) { this.lines.set(id, strip(text).text); if (this.lines.size > 64) this.lines.delete(this.lines.keys().next().value); this.lastId = id; }
+  /* the newest compositor line showing the reader's text s (blank-stripped). RRFZ #1176: an exact line first, so a late answer or ruby for an
+     older 「はい」 never lands on the newer 「はい、わかりました」; only then a line that holds it (or is held by it).
+     RRFZ #1289 review 3: the exact match ignores a speaker in front of the line (美咲「はい」, 【美咲】「はい」, 美咲：はい), so the current
+     美咲「はい」 is not passed over for a 「はい」 nineteen lines back */
+  lineFor(s) {
+    const newest = [...this.lines.entries()].reverse(), bare = speakerless(s);
+    for (const [k, v] of newest) if (v === s || speakerless(v) === bare) return k;
+    for (const [k, v] of newest) if (v.includes(s) || (v && s.includes(v))) return k;
+    return null;
+  }
   // The reader translated a line: hand the translation to the compositor line that shows it (①'s text may carry more,
   // e.g. variable names before the line; matched on blank-stripped text).
   text(source, translation) {
     if (!this.cc || !translation) return;
     const s = strip(source).text; if (!s) return;
-    let id = null;
-    for (const [k, v] of [...this.lines.entries()].reverse()) if (v === s || v.includes(s) || (v && s.includes(v))) { id = k; break; }
+    const id = this.lineFor(s);
     if (id !== null) this.cc.annotate({ id, tl: NAME_PLATE.test(String(source || '')) ? String(translation).replace(NAME_PLATE, '').replace(/^\s*[^\s：:「『“"]{1,12}[：:]\s*/, '') : translation });
     // Menu items arrive as text only: their translations come through here like any line (before or after the menu).
     this.recent.set(s, translation); if (this.recent.size > 48) this.recent.delete(this.recent.keys().next().value);
@@ -135,15 +145,18 @@ class CompositorHost {
   ruby(source, list) {
     if (!this.cc || !Array.isArray(list) || !list.length) return;
     const s = strip(source).text; if (!s) return;
-    let id = null;
-    for (const [k, v] of [...this.lines.entries()].reverse()) if (v === s || v.includes(s) || (v && s.includes(v))) { id = k; break; }
+    const id = this.lineFor(s);
     if (id === null) return;
     let full = String(source), ruby = list;
     const plate = this.charMarks && full.match(NAME_PLATE);
     if (plate) { const n = [...plate[0]].length; full = full.slice(plate[0].length); ruby = list.map(r => [r[0] - n, r[1] - n, r[2]]).filter(r => r[0] >= 0); }
-    // the compositor's line can carry more before the reader's text (a speaker such as "？？"): re-index onto it
-    const lt = String(this.cc.lines?.get?.(id)?.text || ''), probe = full.slice(0, Math.min(6, full.length)), at = probe ? lt.indexOf(probe) : -1;
-    if (at >= 0) { const n = [...lt.slice(0, at)].length; ruby = ruby.map(r => [r[0] + n, r[1] + n, r[2]]); full = lt; }
+    /* the compositor's line can carry more before the reader's text (a speaker such as "？？"): re-index onto it.
+       2026-11-26 (A 组 ruby 错位, found reading the code: every reading after the game's row break sat one character off): the game's line holds its own row breaks and the reader's text does not (or breaks elsewhere), and the positions were
+       moved onto the game's line as they were, so each break before a word pushed its reading one character on. Positions are
+       counted without blanks on both sides now, the way the compositor counts its cells. */
+    const lt = String(this.cc.lines?.get?.(id)?.text || ''), line = strip(lt).text, mine = strip(full).text;
+    const found = line ? line.indexOf(mine.slice(0, Math.min(6, mine.length))) : -1, n = found > 0 ? [...line.slice(0, found)].length : 0;
+    ruby = rubyToStripped(full, ruby).map(r => [r[0] + n, r[1] + n, r[2]]); full = found >= 0 ? line : mine;
     this.cc.annotate({ id, fullText: full, ruby }); this.trace('ruby for line ' + id + ' spans=' + ruby.length + ' full=' + JSON.stringify(full.slice(0, 30)) + ' line=' + JSON.stringify(String(this.cc.lines?.get?.(id)?.text || '').slice(0, 30)) + ' first=' + JSON.stringify(ruby[0] || null));
   }
   choices(options) {

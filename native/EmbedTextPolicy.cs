@@ -25,8 +25,10 @@ internal static class EmbedTextPolicy {
 
     // Whole script constructs, kept byte for byte when a dialogue line is blanked (E215.2): a variable reference with its
     // closing bracket, a command letter, a tag, an escape or a run of control/private-use characters.
-    static readonly Regex RichTag = new Regex(@"</?(?:size|color|b|i|u|s|font|align|line-height|cspace|mspace|voffset|alpha|mark|sup|sub|indent|margin|nobr|style|link|material|pos|space|width|lowercase|uppercase|smallcaps)(?:=[^<>\r\n]*)?>", RegexOptions.IgnoreCase);
-    static readonly Regex Construct = new Regex(@"[【《\[][\$＄@＠][^】》\]\r\n]{0,64}[】》\]]|[%％*＊][A-ZＡ-Ｚ](?![A-Za-zＡ-Ｚａ-ｚ])|[\$＄][\p{L}\p{N}_＿]+|</?[A-Za-z][^>\r\n]*>|\\[nrt](?![A-Za-z])|[\x00-\x08\x0b\x0c\x0e-\x1f-]+");
+    /* #1248 every TextMeshPro / uGUI tag (the same list as core/rich-text.cjs): <gradient>, <rotate>, <font-weight>, <br>, <sprite name="…">,
+       <#rrggbb> … are layout too, so a line carrying three of them is still a dialogue line to blank, not a construct-dense table */
+    static readonly Regex RichTag = new Regex(@"</?(?:align|allcaps|alpha|b|br|color|colour|cspace|font|font-weight|gradient|i|indent|line-height|line-indent|link|lowercase|margin|margin-left|margin-right|mark|material|mspace|nobr|noparse|page|pos|quad|rotate|s|size|smallcaps|space|sprite|strikethrough|style|sub|sup|u|underline|uppercase|voffset|width)(?:\s*=\s*[^<>\r\n]*|\s+[^<>\r\n]*)?\s*/?>|</?#[0-9A-Fa-f]{3,8}>", RegexOptions.IgnoreCase);
+    static readonly Regex Construct = new Regex(@"[【《\[][\$＄@＠][^】》\]\r\n]{0,64}[】》\]]|[%％*＊][A-ZＡ-Ｚ](?![A-Za-zＡ-Ｚａ-ｚ])|[\$＄][\p{L}\p{N}_＿]+|</?[A-Za-z][^>\r\n]*>|</?#[0-9A-Fa-f]{3,8}>|\\[nrt](?![A-Za-z])|[\x00-\x08\x0b\x0c\x0e-\x1f-]+");
 
     // Multilingual containers (E243, Maitetsu Pure Station): every language of a line in one string, split by the engine
     // through separators the hook decodes as ？？？ / U+FFFD / private-use runs, or written inline as %l<ja>;<zh>%l.
@@ -236,9 +238,16 @@ internal static class EmbedTextPolicy {
     static readonly Regex Kana = new Regex(@"[\u3041-\u309F\u30A1-\u30FA]");
     /* half-width katakana glued to ASCII or kanji: noise; a half-width word (\uFF71\uFF8A\uFF8A) sits between kana and punctuation */
     static readonly Regex HalfTouch = new Regex(@"[\uFF61-\uFF9F](?=[\x21-\x7E\u4E00-\u9FFF])|(?<=[\x21-\x7E\u4E00-\u9FFF])[\uFF61-\uFF9F]");
+    /* たいせつなきみのために、ぼくにできるいちばんのこと: the game logs through user32 wvsprintfA, and the hook on it hands over the
+       format templates themselves ("%s%s%s%s%s%snone%s%s", "ReadScript [%s]...読込現在読み込み中のファイル[%s]"). Two printf
+       conversions in one string are a template, never a line on screen (core/text-sanity.cjs printfTemplate, same rule). */
+    static readonly Regex PrintfSpec = new Regex(@"%(?:[-0]?\d{1,2})?(?:ll|l|h)?[sdxXuc](?![A-Za-z])|%S(?![A-Za-z])");
+    public static bool PrintfTemplate(string text) { return PrintfSpec.Matches(text ?? "").Count >= 2; }
+
     public static bool Unreadable(string text) {
         string t = text ?? "";
         if (t.Trim().Length == 0) return false;
+        if (PrintfTemplate(t)) return true;
         int bad = 0; foreach (char c in t) if (c == '\uFFFD') bad++;
         if (bad >= 2 || (bad > 0 && bad * 10 >= t.Length)) return true;
         int half = HalfKana.Matches(t).Count, kanji = Kanji.Matches(t).Count;
@@ -259,7 +268,9 @@ internal static class EmbedTextPolicy {
             GuardWrite("HW8@0:a.exe", 932, "「またね」", "「再见」", out why) == "" && GuardWrite("HW8@0:a.exe", 932, "「またね」", "「再见」", out why) == "「再见」" &&
             GuardWrite("HW8@0:a.exe", 932, "あ", new string('译', 200), out why) == "" &&
             GuardWrite("HSXF4@0:a.exe", 932, "「またね」", "", out why) == "" &&
-            Unreadable("『二十Aﾅ像ナッテ初y(VQｳッテノハ、今日日ソウソウイ梗WfA繙ャナイカナ？』") && Unreadable("『ネェネェ、今度ノすﾀfｾｾf劔。ｩI撥D錐年ハ、ドッカ渙ｨtーとモ遊ベﾋ坥ｿ牴xLナイ？』") &&
+            Unreadable("『二十Aﾅ像ナッテ初y(VQｳッテノハ、今日日ソウソウイ梗WfA繙ャナイカナ？』") &&
+            Unreadable("%s%s%s%s%s%snone%s%s") && Unreadable("ReadScript [%s]%s%s【Read】%s 読込現在読み込み中のファイル[%s]") &&
+            !Unreadable("全品50%OFFだって！　100%の確率で、%sって書いてある") && Unreadable("『ネェネェ、今度ノすﾀfｾｾf劔。ｩI撥D錐年ハ、ドッカ渙ｨtーとモ遊ベﾋ坥ｿ牴xLナイ？』") &&
             !Unreadable("　ぶよぶよと蠢く肉塊が、暗く粘ついた声でそう言った。") && !Unreadable("全品50％OFFだって！PCのUSBメモリ") && !Unreadable("ｱﾊﾊ、そうだね。今日はAとBの日") && !Unreadable("「PS2版とPC版の違い？」");
     }
     public static bool SelfTest() {
@@ -283,7 +294,10 @@ internal static class EmbedTextPolicy {
             Writeback("　彼女がはじめて命に<rふ>触</r>れた。", "她第一次触碰到生命。") == "　她第一次触碰到生命。" &&
             Writeback("「またね」<wait>", "「再见」") == "「再见」<wait>" && Writeback("「またね」\u0001", "「再见」") == "「再见」\u0001" &&
             Writeback("あ。", "<b>%A$x译文\u0002") == "〈b〉A x译文".Replace(" ", "") && Writeback("あ。", "  ") == "" &&
-            Hide("<rふ>触</r>【＄名前】") == "" && Hide(@"<rx>data\a</r>") == "" &&
+            Hide("<rふ>触</r>【＄名前】") == "" &&
+            /* #1248 TextMeshPro tags beyond the old list are layout: the line is blanked, every tag kept */
+            Hide("<gradient=\"Fire\">「熱い」</gradient><rotate=10>あ</rotate><font-weight=700>い</font-weight>") == "<gradient=\"Fire\">　　　　</gradient><rotate=10>　</rotate><font-weight=700>　</font-weight>" &&
+            Hide("<#ff0000>赤い</color>花が<sprite name=\"heart\">咲いた。") == "<#ff0000>　　</color>　　<sprite name=\"heart\">　　　　" && Hide(@"<rx>data\a</r>") == "" &&
             UnsafeKey("SiglusEngine", @"D:\Games\A\SiglusEngine.exe", "EmbedSiglus", 1) != UnsafeKey("SiglusEngine", @"D:\Games\B\SiglusEngine.exe", "EmbedSiglus", 1) &&
             UnsafeKey("SiglusEngine", @"D:\Games\A\SiglusEngine.exe", "EmbedSiglus", 1) == UnsafeKey("siglusengine", @"d:\games\a\SiglusEngine.exe", "EmbedSiglus", 1) &&
             UnsafeKey("game", "", "Embed", 1) == "game|Embed|1" &&

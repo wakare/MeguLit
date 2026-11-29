@@ -349,6 +349,10 @@ LR"MGLT((function(){
     try {
      if(typeof this.trRolesOff=='Object') this.trRolesOff();
      var L=this.trLayer();
+     /* 2026-11-26 (integration live test, 死に逝く君、館に芽吹く憎悪, every line of 血塗れの男: trwhy switch cur=f0 owner=b0): the game writes the
+        line on the back page and [trans] copies that page onto the front one, so the glyphs on screen are the front twin's, never rendered
+        there. The record moves to the front twin and that one is hidden (same line, same boxes) instead of the line being retired */
+     if(this.trRec!==void && L!==void && this.trOwner!==L && this.shown(L) && this.trTwin(this.trOwner,L)) {this.trRestore();this.trOwner=L;if(this.trAllL!==void) {this.trAllL=L;try {L.__mgTrAll=this.trAll;} catch(e) {}}this.trNote('carry');}
      /* fork (wakare, live ATRI): the game hides its message window for a moment (a transition, a load) and shows it again with the
         same line still in the text layer, without a new render. Letting the line go there gave the text layer its opacity back and
         the game's text stayed on screen under the reader's (1 line in 20). While the line's own layer is only hidden, the reader is
@@ -358,9 +362,7 @@ LR"MGLT((function(){
       if(!this.trAway) {this.trAway=true;this.trHeld=(+this.trHeld)+1;var ra=this.trRec,sa=this.screen();this.report('ToMe_CHARS engine=krkr line='+ra[1]+' hidden=0 sw='+int(sa[0])+' sh='+int(sa[1])+' vx=0 vy=0 vw=0 vh=0 n=0 rects= text=');}
       return;}
      if(this.trAway && this.trRec!==void && L===this.trOwner && this.shown(L)) {this.trAway=false;var rb=this.trRec;this.trKey='';this.report('ToMe_CHARS engine=krkr line='+rb[1]+' hidden='+rb[0]+rb[2]);}
-     if(this.trRec!==void && (L===void || this.trOwner!==L || !this.shown(L))) {
-      try {var o=this.trOwner;this.report('ToMe_KRKR status trclear why='+(L===void?'nolayer':(o!==L?'owner':'notshown'))+' held='+(+this.trHeld));} catch(e) {}
-      this.trClear(this.trOwner);return;}
+     if(this.trRec!==void && (L===void || this.trOwner!==L || !this.shown(L))) {this.trNote(L===void?'away':(this.trOwner!==L?'switch':'unshown'));this.trClear(this.trOwner);return;}
      if(L===void || this.trOwner!==L || this.trRec===void) {this.trRestore();return;}
      if(this.trUi(L)) {this.trClear(L);return;}
      var T=L.textLayer,on=this.hideOn() && !(typeof this.cfg=='Object' && this.cfg.embed);
@@ -376,6 +378,7 @@ LR"MGLT((function(){
     } catch(e) {}
    } incontextof st;
 )MGLT", LR"MGLT(
+   st.trTwin=function(a,b){try {var bk=this.kag.back.messages,fr=this.kag.fore.messages;for(var i=0;i<bk.count && i<fr.count;i++) if(bk[i]===a) return fr[i]===b;} catch(e) {}return false;} incontextof st;
    st.trNote=function(k){
     try {if(typeof this.trWhy!='Object' || this.trWhy===void) this.trWhy=%[];var n=(+this.trWhy[k])+1;this.trWhy[k]=n;
      if(n==1 || n==2 || n==4 || n==8 || n==16 || n==64 || n==256) this.report('ToMe_KRKR status trwhy '+k+'='+n+' sent='+(+this.charsSent));} catch(e) {}

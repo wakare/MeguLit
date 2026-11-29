@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Hide layer 4, the "fake GPU" (native/gpuhide, docs/hide-layers.md, owner 2026-11-14: MeguLit draws all game text).
 // MeguLitGpu<bit>.dll is loaded into the bound game next to MeguLitFont<bit>.dll. It hooks the game's Direct3D 9 draws and
 // GDI blits, learns which textured quads / blits are the glyphs of the dialogue line and where the text area is, and
@@ -18,14 +18,20 @@ public static partial class HookBridge {
  /// hides only after it found the line's glyphs; nothing is hidden when it is unsure.</summary>
  public static void GpuArm(string streamId,string line){if(HookTarget.ChineseText){GpuDisarm();return;}lock(GpuGate){GpuStream=streamId??"";GpuSent=true;}GpuSend("LINE "+System.Text.RegularExpressions.Regex.Replace(line??"",@"[\r\n  ]+"," "));}
  /// <summary>Stop hiding at once.</summary>
- public static void GpuDisarm(){bool was;lock(GpuGate){was=GpuSent;GpuSent=false;}if(was)GpuSend("OFF");}
+ public static void GpuDisarm(){
+  lock(GpuGate){
+   if(GpuSent||GpuLittlecheeseMode==2)GpuSend("OFF");
+   GpuSent=false;
+   if(GpuLittlecheeseMode==2)GpuLittlecheeseMode=1;
+  }
+ }
  /// <summary>Read-only: learn and report character rectangles, never hide.</summary>
  public static void GpuReadOnly(bool on){GpuSend(on?"MODE read":"MODE hide");}
  /// <summary>First hidden draw of a line: (stream, line number, glyph quads left out, characters of the line).</summary>
  public static event Action<string,int,int,int> GpuHit;
  static void GpuSend(string line){lock(GpuGate){if(GpuCtlPipe==null)return;try{GpuCtlPipe.WriteLine(line);}catch{GpuCtlPipe=null;}}}
  // The same streams the glyph hide (E667) serves: the selected stream without write-back, with replacement on or probing.
- static bool GpuWanted(){lock(Gate){Candidate c;bool blank=GlyphMode=="blank";return !HookTarget.ChineseText&&Enabled&&(ReplacementEnabled||ProbeWanted||blank)&&Selected!=""&&Candidates.TryGetValue(Selected,out c)&&(c.gdiProbe||RememberedHide(c)||blank&&GdiProbeable(c)||GlyphMode=="dot"&&GlyphAll);}} /* 2026-11-15 (沙耶の唄 with in-place drawing on: nothing was hidden): 文字显示 in place sends glyph mode blank, which means the line must vanish;
+ static bool GpuWanted(){lock(Gate){Candidate c;bool blank=GlyphMode=="blank";return !GpuSact2Ready&&!HookTarget.ChineseText&&Enabled&&(ReplacementEnabled||ProbeWanted||blank)&&Selected!=""&&Candidates.TryGetValue(Selected,out c)&&(c.gdiProbe||RememberedHide(c)||blank&&GdiProbeable(c)||GlyphMode=="dot"&&GlyphAll);}} /* 2026-11-15 (沙耶の唄 with in-place drawing on: nothing was hidden): 文字显示 in place sends glyph mode blank, which means the line must vanish;
     a game whose glyphs the font layer cannot blank (rasterised once and reused) is hidden here instead, also without replacement or probe. */ /* text-arch: in ①'s dot mode (compositor) the GDI probe is never switched on, the stream is still the dialogue */
  static int GpuWantLog=-1;static string GpuPageLog="";static volatile bool GpuPageOn;
  static void GpuLine(string text){bool w=GpuWanted();if((w?1:0)!=GpuWantLog){GpuWantLog=w?1:0;string why;lock(Gate){Candidate c;Candidates.TryGetValue(Selected??"",out c);why="enabled="+Enabled+" replace="+ReplacementEnabled+" probe="+ProbeWanted+" mode="+GlyphMode+" gdiProbe="+(c!=null&&c.gdiProbe)+" embed="+(c!=null&&c.embed)+" probeable="+(c!=null&&GdiProbeable(c));}Diagnostic("gpu hide wanted="+w+" ("+why+")");}if(w){string s;lock(Gate){s=Selected;}GpuArm(s,text);}else GpuDisarm();}
@@ -35,6 +41,258 @@ public static partial class HookBridge {
  static void GpuCalibrationSave(string v){DiskLater(()=>GpuCalibrationSaveNow(v));}
  static void GpuCalibrationSaveNow(string v){try{string f=GpuCalibrationFile();if(f!=""&&File.Exists(f)&&File.ReadAllText(f).Trim()==v+" b")return;if(f!=""&&!(File.Exists(f)&&File.ReadAllText(f).Trim()==v)){File.WriteAllText(f,v);Diagnostic("gpu hide calibration saved "+v);}}catch{}}
  static string GpuCalibrationLoad(){try{string f=GpuCalibrationFile();if(f==""||!File.Exists(f))return "";string v=File.ReadAllText(f).Trim();return System.Text.RegularExpressions.Regex.IsMatch(v,@"^[0-9.]{1,6} \d{2,5} \d{2,5}( b)?$")?v:"";}catch{return "";}}
+ // This renderer can leave only the verified dialogue call's pixels out before the line is flushed.
+ const string LittlecheeseTextHook="HAX-8@1DA3C:";
+ static bool GpuLittlecheeseReady,GpuRendererDisconnected;
+ static string GpuLittlecheeseSourceCode="";
+ static int GpuLittlecheeseMode=-1;
+ // These are the stock per-character hooks for the verified dialogue call.
+ static bool LittlecheeseDialogue(Candidate c){
+  if(c==null||c.tp.ctx2!=0)return false;
+  string code=c.code??"";
+  return c.tp.ctx==0x31221&&c.name=="littlecheese"&&code.StartsWith(LittlecheeseTextHook,StringComparison.OrdinalIgnoreCase)||
+   c.tp.ctx==0x1db20&&c.name=="Ruf"&&code.StartsWith("HA-C@17C78:",StringComparison.OrdinalIgnoreCase);
+ }
+ static bool GpuLittlecheeseSelected(){
+  lock(Gate){
+   Candidate c;
+   return GpuLittlecheeseReady&&Enabled&&Candidates.TryGetValue(Selected,out c)&&LittlecheeseDialogue(c);
+  }
+ }
+ // The verified renderer draws into a retained bitmap before Luna flushes a source line.
+ // During a fresh attach, the installed stock hook can supply that first line even before a thread exists.
+ static bool GpuLittlecheeseStarting(){
+  return GpuLittlecheeseSourceCode!=""&&!Reattach&&!Quit&&!GpuRendererDisconnected&&!StreamProbePending&&Resume==null&&SelectGen==0;
+ }
+ static void GpuLittlecheeseHookInserted(string code){
+  string module=Path.GetFileName(HookTarget.ExePath);
+  if(String.IsNullOrEmpty(module)||!String.Equals(code,LittlecheeseTextHook+module,StringComparison.OrdinalIgnoreCase))return;
+  lock(Gate){GpuLittlecheeseSourceCode=code;SyncGpuLittlecheese();}
+ }
+ static void SyncGpuLittlecheese(){
+  lock(Gate){
+   if(!GpuLittlecheeseReady)return;
+   bool starting=GpuLittlecheeseStarting();
+   int mode=0;
+   if(!GpuRendererDisconnected&&!Quit&&(starting||GpuLittlecheeseSelected()))mode=ReplacementEnabled&&!SkipHeld?2:1;
+   // The thread may be registered before the renderer reports readiness.
+   if(starting&&mode==2){
+    foreach(var candidate in Candidates.Values){
+     if(candidate.created&&String.Equals(candidate.code,GpuLittlecheeseSourceCode,StringComparison.OrdinalIgnoreCase)&&LittlecheeseDialogue(candidate)){
+      Select(candidate.tp.Key(),false); // Select syncs the new mode after leaving startup.
+      return;
+     }
+    }
+   }
+   if(mode!=0)GlyphFontOff();
+   lock(GpuGate){
+    if(GpuCtlPipe==null||mode==GpuLittlecheeseMode)return;
+    GpuSend("LCGDI "+mode);
+    if(GpuCtlPipe!=null){
+     GpuLittlecheeseMode=mode;
+     Diagnostic("littlecheese GPU mode "+mode+(starting?" before stream selection":""));
+    }
+   }
+  }
+ }
+ static bool GpuLittlecheeseLine(string text){
+  if(!GpuLittlecheeseSelected())return false;
+  GlyphFontOff();
+  SyncGpuLittlecheese();
+  if(!GpuRendererDisconnected&&!Quit&&!SkipHeld&&!HookTarget.ChineseText)GpuLine(text);
+  else GpuDisarm();
+  return true;
+ }
+ static bool GpuSact2Ready,GpuSact2SourceHook;
+ static int? GpuSact2Mode;
+ static void GpuSact2HookInserted(string code){
+  if(!String.Equals(code,Sact2TextHook,StringComparison.OrdinalIgnoreCase))return;
+  lock(Gate){GpuSact2SourceHook=true;}
+  SyncGpuRenderers();
+ }
+ static bool Sact2DrawWanted(bool replace,bool skip,bool away,bool probing,bool manual,Candidate selected){
+  return replace&&!skip&&!away&&!probing&&(!manual||Sact2DialogueStream(selected));
+ }
+ static bool Sact2GenericHideSelfTest(Candidate selected){
+  string previous=Selected,id=selected.tp.Key();
+  bool enabled=Enabled,requested=ReplacementRequested,cached=GlyphCached;
+  bool chinese=HookTarget.ChineseText,ready=GpuSact2Ready;
+  try{
+   Candidates.Add(id,selected);
+   selected.gdiProbe=true;Selected=id;Enabled=true;ReplacementEnabled=true;
+   GlyphCached=false;HookTarget.ChineseText=false;GpuSact2Ready=false;
+   if(!GpuWanted()||!GlyphWanted())return false;
+   GpuSact2Ready=true;
+   return !GpuWanted()&&!GlyphWanted();
+  }finally{
+   Candidates.Remove(id);Selected=previous;Enabled=enabled;ReplacementRequested=requested;
+   GlyphCached=cached;HookTarget.ChineseText=chinese;GpuSact2Ready=ready;
+  }
+ }
+ static void SyncGpuRenderers(){
+  SyncGpuLittlecheese();
+  lock(Gate){
+   if(!GpuSact2Ready)return;
+   Candidate selected;
+   Candidates.TryGetValue(Selected,out selected);
+   // The retained sprite can be painted before its text reaches the bridge.
+   // Its renderer validates the live message layout, including on the first line.
+   bool on=GpuSact2SourceHook&&Sact2DrawWanted(ReplacementEnabled&&!SafeMode,SkipHeld,Quit||GpuRendererDisconnected,StreamProbePending,ManualPick,selected);
+   int mode=!on?0:!ManualPick?1:selected.tp.ctx2==12?2:3;
+   lock(GpuGate){
+    if(GpuCtlPipe==null||GpuSact2Mode==mode)return;
+    GpuSend("SACT2 "+mode);
+    if(GpuCtlPipe==null)return;
+    GpuSact2Mode=mode;
+   }
+   Diagnostic("SACT2 draw mode="+mode+" selected="+Selected);
+   Emit(new{type="hookSact2Mode",active=on});
+  }
+ }
+ // Replay the control pipe at startup without loading or attaching to a game.
+ static bool LittlecheeseStartupSelfTest(){
+  using(var commands=new MemoryStream())
+  using(var writer=new StreamWriter(commands,new System.Text.UTF8Encoding(false)){AutoFlush=true,NewLine="\n"}){
+   Pid=42;Selected="";SelectGen=0;Enabled=false;Reattach=false;Quit=false;Resume=null;
+   ReplacementEnabled=true;SkipHeld=false;HookTarget.SetSourceLanguage("ja");
+   HookTarget.ExePath=Path.Combine(Path.GetTempPath(),"fixture.exe");
+   GpuCtlPipe=writer;GpuLittlecheeseReady=false;GpuLittlecheeseSourceCode="";GpuLittlecheeseMode=-1;
+   Func<string,string,bool> expect=(stage,want)=>{
+    string got=System.Text.Encoding.UTF8.GetString(commands.ToArray()).Trim();
+    commands.SetLength(0);commands.Position=0;
+    if(got==want)return true;
+    Console.Error.WriteLine("FAIL littlecheese startup ("+stage+"): expected "+want+", got "+got);
+    return false;
+   };
+   Action<object> input=command=>{
+    TextReader stdin=Console.In;bool wasQuit=Quit;var settings=_Luna_SettingsEx;
+    try{
+     _Luna_SettingsEx=(pid,wait,charset,setCharset,font,display,skip,clear,setSize,size,veh,unitydir)=>{};
+     Console.SetIn(new StringReader(Json.Serialize(command)));
+     Input();
+    }finally{Console.SetIn(stdin);Quit=wasQuit;_Luna_SettingsEx=settings;}
+   };
+   const string code="HAX-8@1DA3C:fixture.exe";
+   OnInsert(Pid+1,0x41da3c,code);
+   OnInsert(Pid,0x41da4c,"HAX-8@1DA4C:fixture.exe");
+   OnInsert(Pid,0x721da3c,"HAX-8@1DA3C:helper.dll");
+   GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+   if(!expect("no source hook in this process","LCGDI 0"))return false;
+   OnInsert(Pid,0x41da3c,code);
+   if(!expect("stock hook installed before its first text callback","LCGDI 2"))return false;
+   SetSkipHeld(true);
+   if(!expect("skip while waiting for the stream","LCGDI 1"))return false;
+   SetSkipHeld(false);
+   if(!expect("skip released","LCGDI 2"))return false;
+   ReplacementEnabled=false;SyncGpuLittlecheese();
+   if(!expect("read-only while waiting for the stream","LCGDI 1"))return false;
+   input(new{type="enable"});
+   if(!expect("replacement enabled","LCGDI 2"))return false;
+   input(new{type="sourceLanguage",value="zh!"});
+   if(!expect("Chinese text stays visible","OFF"))return false;
+   input(new{type="sourceLanguage",value="ja"});
+   if(!expect("Japanese source resumes","LCGDI 2"))return false;
+
+   var tp=new ThreadParam{processId=Pid,addr=0x41da3c,ctx=0x31221};
+   SessionFileFor=Path.GetTempFileName();
+   try{
+    GpuLittlecheeseReady=false;
+    OnCreate(code,"littlecheese",tp,false);
+    if(Selected!=""){Console.Error.WriteLine("FAIL littlecheese startup: selected before renderer was ready");return false;}
+    OnDestroy(code,"littlecheese",tp);
+    GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+    SetSkipHeld(true);
+    OnCreate(code,"littlecheese",tp,false);
+    if(Selected!=""||!expect("stream creation while skipping","LCGDI 1"))return false;
+    OnDestroy(code,"littlecheese",tp);
+    SetSkipHeld(false);
+    if(!expect("skip released before stream selection","LCGDI 2"))return false;
+    ReplacementEnabled=false;SyncGpuLittlecheese();
+    OnCreate(code,"littlecheese",tp,false);
+    if(Selected!=""||!expect("stream creation while read-only","LCGDI 1"))return false;
+    OnDestroy(code,"littlecheese",tp);
+    ReplacementEnabled=true;SyncGpuLittlecheese();
+    if(!expect("replacement restored before stream selection","LCGDI 2"))return false;
+    var wrongContext=tp;wrongContext.ctx++;
+    OnCreate(code,"littlecheese",wrongContext,false);
+    OnCreate("HAX-8@1DA3C:helper.dll","littlecheese",tp,false);
+    if(Selected!=""){Console.Error.WriteLine("FAIL littlecheese startup: selected an unverified thread");return false;}
+    OnCreate(code,"littlecheese",tp,false);
+    if(Selected!=tp.Key()){Console.Error.WriteLine("FAIL littlecheese startup: verified dialogue stream was not selected on creation");return false;}
+    if(!expect("confirmed stream inherits hiding",""))return false;
+    OnDestroy(code,"littlecheese",tp);
+    if(!expect("a destroyed stream does not re-arm startup","LCGDI 0"))return false;
+
+    SelectGen=0;GpuLittlecheeseReady=false;
+    OnCreate(code,"littlecheese",tp,false);
+    GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+    if(Selected!=tp.Key()){Console.Error.WriteLine("FAIL littlecheese startup: late renderer status did not select the stock thread");return false;}
+    if(!expect("late renderer status arms a selected stream","LCGDI 2"))return false;
+    OnDestroy(code,"littlecheese",tp);
+    if(!expect("the late-selected stream can also be removed","LCGDI 0"))return false;
+
+    SelectGen=0;SyncGpuLittlecheese();
+    if(!expect("startup armed before manual probing","LCGDI 2"))return false;
+    input(new{type="probeStreams",id=1});
+    if(!expect("manual probing restores the game text","LCGDI 0"))return false;
+    GpuLittlecheeseReady=false;
+    OnCreate(code,"littlecheese",tp,false);
+    GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+    if(Selected!=""){Console.Error.WriteLine("FAIL littlecheese startup: selected a stock thread while waiting for a fresh probe sample");return false;}
+    if(!expect("late renderer report while probing",""))return false;
+    if(!AcceptProbeFrame(1,tp,"「これは本文です」")||Selected!=tp.Key()){Console.Error.WriteLine("FAIL littlecheese startup: a fresh probe sample did not select its stream");return false;}
+    if(!expect("the fresh probe sample enables hiding","LCGDI 2"))return false;
+    OnDestroy(code,"littlecheese",tp);
+    if(!expect("the probe-selected stream can be removed","LCGDI 0"))return false;
+   }finally{File.Delete(SessionFileFor);SessionFileFor=null;}
+   SelectGen=0;Reattach=true;SyncGpuLittlecheese();
+   if(!expect("reattach is not a cold start",""))return false;
+   Reattach=false;SyncGpuLittlecheese();
+   if(!expect("startup arms before a stream is selected","LCGDI 2"))return false;
+   input(new{type="select",id=tp.Key(),replace=false});
+   if(!expect("a rejected selection disarms startup","LCGDI 0"))return false;
+
+   SelectGen=0;ReplacementEnabled=true;SyncGpuLittlecheese();
+   if(!expect("startup arms before disconnect","LCGDI 2"))return false;
+   // WaitForExit in OnDisconnect must wait on a live process while the notices arrive.
+   using(var live=Process.GetCurrentProcess()){
+    GameProcess=live;Connected=true;
+    var disconnect=new Thread(()=>OnDisconnect(Pid)){IsBackground=true};
+    disconnect.Start();
+    try{
+     if(!SpinWait.SpinUntil(()=>(disconnect.ThreadState&System.Threading.ThreadState.WaitSleepJoin)!=0,1000)){
+      Console.Error.WriteLine("FAIL littlecheese startup: disconnect did not reach its process wait");
+      return false;
+     }
+     lock(Gate){
+      if(Quit||!Connected){Console.Error.WriteLine("FAIL littlecheese startup: disconnect finished before the replay");return false;}
+      if(!expect("disconnect disarms startup before waiting","LCGDI 0"))return false;
+      GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+      OnInsert(Pid,tp.addr,code);
+      OnCreate(code,"littlecheese",tp,false);
+      if(Selected!=""){Console.Error.WriteLine("FAIL littlecheese startup: selected a thread during disconnect");return false;}
+      OnDestroy(code,"littlecheese",tp);
+      if(!expect("late renderer and hook notices during disconnect",""))return false;
+     }
+    }finally{disconnect.Join();GameProcess=null;}
+   }
+   GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+   if(!expect("late renderer report after disconnect",""))return false;
+
+   Quit=false;GpuRendererDisconnected=false;
+   const string savedCode="HA@22600:fixture.exe";
+   var saved=new ThreadParam{processId=Pid,addr=0x422600,ctx=0x40123};
+   Resume=new System.Collections.Generic.Dictionary<string,object>{{"code",savedCode},{"addr","422600"},{"ctx","40123"},{"ctx2","0"}};
+   SyncGpuLittlecheese();
+   if(!expect("saved selection takes priority",""))return false;
+   lock(Gate){
+    OnCreate(savedCode,"saved",saved,false);
+    GpuReport("ToMe_GPUHIDE status littlecheese dialogue");
+    OnDestroy(savedCode,"saved",saved);
+    return expect("queued restoration keeps startup off","");
+   }
+  }
+ }
  static void GpuReport(string s){
   /* page model (GlyphQuads.h): the whole page, every line with its places; core/overlay-placement.cjs page() */
   if(s.StartsWith("ToMe_PAGE ",StringComparison.Ordinal)){if(!GpuPageOn&&s.IndexOf('\t')>0){GpuPageOn=true;Diagnostic("gpu page model on");}Emit(new{type="hookGpuPage",line=s});{string head=System.Text.RegularExpressions.Regex.Replace(s.Substring(0,Math.Min(s.Length,170)),@" t=\d+","");/* the send tick changes with every message: not part of what is worth a log line */if(GpuPageLog!=head){GpuPageLog=head;Diagnostic("gpu page "+GpuPageLog.Replace("	"," | "));}}return;}
@@ -43,8 +301,35 @@ public static partial class HookBridge {
   if(s.StartsWith("ToMe_GLYPHPOS ",StringComparison.Ordinal)){Emit(new{type="hookGlyphPos",line=s});return;}
   // glyph trace colour (GlyphTrace.h LineColor): what the line's glyphs are painted with, texel tint times vertex colour
   if(s.StartsWith("ToMe_GLYPHCOL ",StringComparison.Ordinal)){var gc=System.Text.RegularExpressions.Regex.Match(s,@"^ToMe_GLYPHCOL line=(\d{1,9}) rgb=([0-9a-f]{6}) a=([0-9a-f]{2}) n=(\d{1,4}) of=(\d{1,4})$");if(gc.Success)Emit(new{type="hookGlyphColor",seq=Int64.Parse(gc.Groups[1].Value),color="#"+gc.Groups[2].Value,alpha=Convert.ToInt32(gc.Groups[3].Value,16),src="gpu",n=Int32.Parse(gc.Groups[4].Value),of=Int32.Parse(gc.Groups[5].Value)});return;}
-  if(!s.StartsWith("ToMe_GPUHIDE ",StringComparison.Ordinal))return;s=s.Substring(13);Diagnostic("gpu hide "+s);
+  if(!s.StartsWith("ToMe_GPUHIDE ",StringComparison.Ordinal))return;s=s.Substring(13);
+  if(s.StartsWith("sact2 hidden ",StringComparison.Ordinal)){
+   var draw=System.Text.RegularExpressions.Regex.Match(s,@"\Asact2 hidden (story|narration|battle) (\d{1,3})\t([^\r\n]{1,128})\z");
+   int count;
+   if(!draw.Success||!Int32.TryParse(draw.Groups[2].Value,out count)||count<1||count>128)return;
+   string kind=draw.Groups[1].Value,text=draw.Groups[3].Value;
+   lock(Gate){
+    if(!GpuSact2Ready||!GpuSact2SourceHook||!ReplacementEnabled||SkipHeld||GpuRendererDisconnected)return;
+    Diagnostic("SACT2 draw hit "+kind+" glyphs="+count+" selected="+Selected);
+    Emit(new{type="hookSact2Paint",kind=kind,text=text});
+   }
+   return;
+  }
+  Diagnostic("gpu hide "+s);
   /* page model: this engine draws a glyph for every blank; kept with the calibration so the next run knows from its first line */
+  if(s=="status littlecheese dialogue"){lock(Gate){GpuLittlecheeseReady=true;}SyncGpuLittlecheese();return;}
+  if(s=="status sact2 dialogue"){
+   lock(Gate){
+    if(!GpuSact2Ready){
+     GpuSact2Ready=true;
+     // Generic glyph matching can also blank characters when the backlog paints them.
+     GlyphOff();
+     GlyphSend("EXTRA-CLEAR n");
+     GlyphSend("EXTRA-CLEAR o");
+    }
+   }
+   SyncGpuRenderers();
+   return;
+  }
   var blanks=System.Text.RegularExpressions.Regex.Match(s,@"^blanks gh=([0-9.]+) rt=(\d+)x(\d+)");if(blanks.Success){GpuCalibrationSave(blanks.Groups[1].Value+" "+blanks.Groups[2].Value+" "+blanks.Groups[3].Value+" b");return;}
   var ready=System.Text.RegularExpressions.Regex.Match(s,@"^ready version=(\d{1,4}) apis=([a-z0-9,]{1,64})");if(ready.Success){lock(GpuGate){GpuLoaded=GpuCanaryOff()=="";GpuApis=ready.Groups[2].Value;}Emit(new{type="hookGpuHide",state="ready",version=Int32.Parse(ready.Groups[1].Value),apis=ready.Groups[2].Value});return;}
   var learn=System.Text.RegularExpressions.Regex.Match(s,@"^learn seq=(\d+) area=(-?\d+),(-?\d+),(\d+),(\d+) atlas=(\d+)x(\d+) glyphs=(\d+) chars=(\d+)");
@@ -208,6 +493,6 @@ public static partial class HookBridge {
  static void GpuHide(string bit,string loader,string[] args){try{if(Environment.GetEnvironmentVariable("MEGULIT_TEXT_MARKS")=="1")SetMarks(true); /* marks do not need layer 4 */string dll=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MeguLitGpu"+bit+".dll");if(!File.Exists(dll)){Diagnostic("gpu hide unavailable: "+Path.GetFileName(dll)+" missing");return;}
   if(!GpuCanaryArm())return;
   new Thread(()=>{while(!Quit){try{using(var pipe=new System.IO.Pipes.NamedPipeServerStream("MeguLitGpu-"+Pid,System.IO.Pipes.PipeDirection.In,1)){pipe.WaitForConnection();using(var reader=new StreamReader(pipe,new System.Text.UTF8Encoding(false))){string line;while((line=reader.ReadLine())!=null)GpuReport(line);}}}catch(Exception e){Diagnostic("gpu pipe "+e.Message);Thread.Sleep(1000);}}}){IsBackground=true}.Start();
-  new Thread(()=>{while(!Quit){try{using(var pipe=new System.IO.Pipes.NamedPipeServerStream("MeguLitGpuCtl-"+Pid,System.IO.Pipes.PipeDirection.Out,1)){pipe.WaitForConnection();var w=new StreamWriter(pipe,new System.Text.UTF8Encoding(false)){AutoFlush=true,NewLine="\n"};lock(GpuGate){GpuCtlPipe=w;GpuSent=false;}Diagnostic("gpu hide connected");{string cal=GpuCalibrationLoad();if(cal!=""){w.WriteLine("PRESET "+cal);Diagnostic("gpu hide preset "+cal+" (saved by an earlier run)");}}while(!Quit){lock(GpuGate){if(GpuCtlPipe!=w)break;}Thread.Sleep(500);}}}catch(Exception e){lock(GpuGate){GpuCtlPipe=null;}Diagnostic("gpu control "+e.Message);Thread.Sleep(1000);}}}){IsBackground=true}.Start();
+  new Thread(()=>{while(!Quit){try{using(var pipe=new System.IO.Pipes.NamedPipeServerStream("MeguLitGpuCtl-"+Pid,System.IO.Pipes.PipeDirection.Out,1)){pipe.WaitForConnection();var w=new StreamWriter(pipe,new System.Text.UTF8Encoding(false)){AutoFlush=true,NewLine="\n"};lock(GpuGate){GpuCtlPipe=w;GpuSent=false;GpuLittlecheeseMode=-1;GpuSact2Mode=null;}SyncGpuRenderers();Diagnostic("gpu hide connected");{string cal=GpuCalibrationLoad();if(cal!=""){w.WriteLine("PRESET "+cal);Diagnostic("gpu hide preset "+cal+" (saved by an earlier run)");}}while(!Quit){lock(GpuGate){if(GpuCtlPipe!=w)break;}Thread.Sleep(500);}}}catch(Exception e){lock(GpuGate){GpuCtlPipe=null;}Diagnostic("gpu control "+e.Message);Thread.Sleep(1000);}}}){IsBackground=true}.Start();
   var start=new ProcessStartInfo(loader,Pid+" "+args[1]+" \""+args[2]+"\" "+args[3]+" \""+dll+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true};using(var child=Process.Start(start)){if(!child.WaitForExit(12000)){Diagnostic("gpu hide load timed out");return;}Diagnostic(child.ExitCode==0?"gpu hide loaded":"gpu hide failed: "+child.StandardError.ReadToEnd().Trim());}}catch(Exception e){Diagnostic("gpu hide skipped: "+e.Message);}}
 }

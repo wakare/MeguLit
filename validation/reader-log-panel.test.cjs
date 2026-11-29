@@ -28,28 +28,30 @@ function serve({missing,requests=[]}={}){const server=http.createServer((req,res
  res.writeHead(200,{'content-type':TYPES[path.extname(file)]||'application/octet-stream'});res.end(data);});
  return new Promise(r=>server.listen(0,'127.0.0.1',()=>r(server)));}
 
-test('Reader reaches ready after the optional font fallback but stops for a required script fallback',{skip:!hasEdge&&'Edge not installed',timeout:60000},async()=>{
+test('Reader reaches ready after the optional font fallback but stops for a required script fallback',{skip:!hasEdge&&'Edge not installed',timeout:90000},async()=>{
  const {modules}=await import('../web/reader/module-list.js');
  const urls=modules.map(name=>'/reader/modules/'+name+'.js');
- const temp=fs.mkdtempSync(path.join(os.tmpdir(),'megulit-reader-bootstrap-'));
+ const temp=fs.mkdtempSync(path.join(process.env.MEGULIT_WORK||os.tmpdir(),'megulit-reader-bootstrap-'));
  const cdp=await startEdge(temp);
  try{
   for(const name of ['local-font','save-sentence']){
    const missing='/reader/modules/'+name+'.js',requests=[],server=await serve({missing,requests});
    try{
-    await cdp.send('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/reader/index.html`});
+    const url=`http://127.0.0.1:${server.address().port}/reader/index.html`;
+    const navigation=await cdp.send('Page.navigate',{url});
+    assert.ok(!navigation.errorText,`Reader navigation failed (${navigation.errorText})`);
     let state;
-    for(let attempt=0;attempt<100;attempt++){
-     state=await cdp.evaluate('({ready:!!window.__TOME_READER_READY__,error:document.querySelector("#reader-status")?.textContent})').catch(()=>null);
-     if(state?.ready||state?.error?.startsWith('Error:'))break;
+    for(const deadline=Date.now()+30000;Date.now()<deadline;){
+     state=await cdp.evaluate(`({href:location.href,readyState:document.readyState,ready:!!window.__TOME_READER_READY__,error:document.querySelector("#reader-status")?.textContent||""})`).catch(()=>null);
+     if(state?.href===url&&(state.ready||state.error.startsWith('Error:')))break;
      await sleep(100);
     }
-    assert.equal(state?.ready,name==='local-font',state?.error);
+    assert.equal(state?.ready,name==='local-font',`${name}: ${JSON.stringify({state,requested:requests.length})}`);
     if(name!=='local-font')assert.match(state.error,/save-sentence.*Unexpected token '<'/);
     assert.deepEqual([...new Set(requests)],name==='local-font'?urls:urls.slice(0,urls.indexOf(missing)+1));
    }finally{server.close();}
   }
- }finally{await cdp.stop();}
+ }finally{await cdp.stop();await sleep(400);try{fs.rmSync(temp,{recursive:true,force:true});}catch{}}
 });
 
 const TRANSLATION=`(async()=>{window.__tomoyoMode.set('translation');document.body.classList.add('tomoyo-gal-bound');
@@ -117,5 +119,26 @@ test('reader 对话记录 / Alt+T / 点读卡 open at full size, readable, rows 
   const card=await cdp.evaluate(CARD);
   assert.equal(card.transform,'none');assert.ok(card.scale==='none'||card.scale==='1','card scale '+card.scale);assert.ok(card.h>60,'card height '+card.h);assert.equal(card.minText,1,'card text keeps full opacity');
   assert.equal(card.senses,3);assert.equal(card.numbers,0,'no 01/02/03 prefixes on the senses');assert.ok(card.tint>=.88,'card tint floor over a bright game: '+card.tint);
+
+  /* 2026-11-26 (死に逝く君、館に芽吹く憎悪): the name box drawn 15 ms after its line arrives as a late hookSpeaker; the log row of that
+     line takes it, and an older row or a row with its own name does not */
+  const late=await cdp.evaluate(`(()=>{const b=window.__tomoyoChinese;b.hookActive=true;
+   const say=(src,who)=>{b.hookSourceText=src;b.hookSpeaker=who||'';b.onSourceText(src);};
+   say('消し炭になってしまった人間の腕を見て、その男は溜息混じりにつぶやいた。');b.onLateSpeaker('血塗れの男');const narration=b.backlogEntries().at(-1).name||'';
+   say('「……焼き過ぎたか」');b.onLateSpeaker('血塗れの男');const quoted=b.backlogEntries().at(-1).name||'';
+   say('「あんな奴に……」','美亜');b.onLateSpeaker('血塗れの男');const own=b.backlogEntries().at(-1).name||'';
+   b.hookSourceText='「次の行」';b.onLateSpeaker('血塗れの男');const stale=b.backlogEntries().at(-1).name||'';
+   return {narration,quoted,own,stale};})()`);
+  assert.deepEqual(late,{narration:'血塗れの男',quoted:'血塗れの男',own:'美亜',stale:'美亜'});
+
+  /* #1136: the open 对话记录 goes to the bridge as a relayed panel (presses kept from a polling game), its scrollbar and the
+     log settings' sliders / drop-downs as native spots inside it */
+  const hit=await cdp.evaluate(`(async()=>{const w=ms=>new Promise(r=>setTimeout(r,ms));const b=window.__tomoyoChinese;const sent=[];const real=window.__tomoyoTranslateRequest;
+   window.__tomoyoTranslateRequest=s=>{try{const m=JSON.parse(s);if(m.type==='galHitRegions')sent.push(m);}catch{}return real?.(s);};
+   for(let i=0;i<60;i++)b.onSourceText('これは記録を伸ばすための地の文その'+i+'です。');
+   setTimeout(()=>dispatchEvent(new CustomEvent('tome-region-applied',{detail:{surfaceWidth:innerWidth*devicePixelRatio,surfaceHeight:innerHeight*devicePixelRatio}})),0);
+   b.openBacklog();await w(1200);const last=sent.at(-1)?.regions||[];b.closeBacklog();await w(400);window.__tomoyoTranslateRequest=real;
+   return {relay:last.filter(r=>r.relay).length,spots:last.filter(r=>r.nativeSpot).length,spotsMenu:last.filter(r=>r.nativeSpot).every(r=>r.menu)};})()`);
+  assert.ok(hit.relay>=1,'log panel region marked relay: '+JSON.stringify(hit));assert.ok(hit.spots>=1,'the log scrollbar is a native spot: '+JSON.stringify(hit));assert.ok(hit.spotsMenu);
  }finally{await cdp?.stop();server?.close();await sleep(400);try{fs.rmSync(temp,{recursive:true,force:true});}catch{}}
 });

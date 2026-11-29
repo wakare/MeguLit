@@ -16,7 +16,7 @@ test('decision core is pure (no Windows), generic (no engine or game names) and 
  assert.doesNotMatch(g,/#include <windows\.h>/);
  assert.doesNotMatch(g,/kirikiri|krkr|siglus|bgi|yuris|bruns|unity|renpy|clannad/i,'no engine or game names');
  assert.match(g,/static constexpr uint32_t ArmedFor = 60000/,'a line hides nothing once pushes stop for 60 s');
- assert.match(g,/bool hide = dk && \(pos >= 0 \|\| hidden\.count\(c\)\);/,'glyphs: in-order run of the line AND the dialogue font');
+ assert.match(g,/bool hide = dk && \(pos >= 0 \|\| \(hidden\.count\(c\) && !burst\)\);/,'glyphs: in-order run of the line AND the dialogue font');
  assert.match(g,/if \(hit && !dk && KnowsKey\(\) && drawn\.size\(\) < 4\)\s*hit = false;/,'short strings in another font stay');
  assert.match(g,/Report\("ToMe_GLYPHHIDE cache seq="/,'glyph cache detected and reported');
  const m=read('native/fontprobe/selftest/match.cpp');
@@ -46,7 +46,7 @@ test('DLL: every covered path asks the matcher only while a line is pushed, and 
 
 test('HookBridge: pushes only for a selected stream that cannot write back, with replacement on or while the reader probes (E578)',()=>{
  const b=read('native/HookBridge.cs');
- assert.ok(b.includes('static bool GlyphWanted(){lock(Gate){Candidate c;return !HookTarget.ChineseText&&!GlyphCached&&Enabled&&(ReplacementEnabled||ProbeWanted)&&Selected!=""&&Candidates.TryGetValue(Selected,out c)&&(c.gdiProbe||GlyphAll||RememberedHide(c));}}'));
+ assert.ok(b.includes('static bool GlyphWanted(){lock(Gate){Candidate c;return !GpuSact2Ready&&!HookTarget.ChineseText&&!GlyphCached&&Enabled&&(ReplacementEnabled||ProbeWanted)&&Selected!=""&&Candidates.TryGetValue(Selected,out c)&&(c.gdiProbe||GlyphAll||RememberedHide(c));}}'));
  assert.ok(b.includes('Diagnostic("source id="+tp.Key()+" chars="+text.Length);GlyphLine(text);'),'pushed before the reader gets the line');
  assert.ok(b.includes('static bool GdiProbeable(Candidate c){return c!=null&&!c.embed&&'),'never when an engine-specific embed hook exists');
  assert.ok(b.includes('replacement disabled; reason="+reason+"; selected="+Selected);GlyphOff();'),'switching hiding off stops it at once');

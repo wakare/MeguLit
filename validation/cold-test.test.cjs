@@ -83,6 +83,29 @@ test('saves: a predicted place that did not exist is removed again; a crash is u
  const left=Saves.pending(P.root);assert.equal(left.length,1);assert.equal(Saves.restore(P.root,left[0]).ok,true);assert.ok(!fs.existsSync(p2.path),'the folder the run created is gone');
  assert.equal(snap.ok,true);});
 
+/* 2026-11-27 (アイキス3 sexy, NeXAS: the cold test refused with no-save-place) a fresh NeXAS install has no save yet; the program
+   writes Save\Config.dat / Save%03d.dat next to itself on the first start, so the place is predicted and removed again after the run */
+test('saves: a fresh NeXAS game is tested, its Save folder next to the program removed again afterwards',()=>{const P=pc();
+ const dir=path.join(P.base,'Games','Aikiss3');fs.mkdirSync(dir,{recursive:true});const exe=path.join(dir,'Aikiss3.exe');
+ fs.writeFileSync(exe,'MZ');fs.writeFileSync(path.join(dir,'Script.pac'),'PAC');
+ const loc=Saves.locate({exe,engine:'nexas',title:'アイキス3 sexy'},P.env);assert.equal(loc.ok,true,loc.why);
+ const save=loc.places.find(p=>p.predicted);assert.ok(save&&path.resolve(save.path)===path.join(dir,'Save'),JSON.stringify(loc.places));
+ const snap=Saves.snapshot(P.root,loc,{id:'nexas'});assert.equal(snap.ok,true,snap.why);
+ fs.mkdirSync(path.join(dir,'Save'));fs.writeFileSync(path.join(dir,'Save','Config.dat'),'x');
+ assert.equal(Saves.restore(P.root,snap.journal).ok,true);assert.ok(!fs.existsSync(path.join(dir,'Save')),'the save the run wrote is gone');
+ assert.deepEqual(fs.readdirSync(dir).sort(),['Aikiss3.exe','Script.pac']);});
+test('saves: a save folder named in the game\'s own .bat is predicted (ハミダシクリエイティブ, Artemis)',()=>{const P=pc();
+ const g=path.join(P.base,'Games','Hamidashi');fs.mkdirSync(g,{recursive:true});const exe=path.join(g,'hamidashi.exe');fs.writeFileSync(exe,'MZ');
+ const game={exe,engine:'artemis',title:'ハミダシクリエイティブ'};
+ assert.equal(Saves.locate(game,P.env).ok,false,'no bat yet -> no place');
+ /* Shift-JIS, as the game ships it: explorer "%APPDATA%\まどそふと\ハミダシ" */
+ const sjis=[0x82,0xdc,0x82,0xc7,0x82,0xbb,0x82,0xd3,0x82,0xc6,0x5c,0x83,0x6e,0x83,0x7e,0x83,0x5f,0x83,0x56];
+ fs.writeFileSync(path.join(g,'open-save.bat'),Buffer.concat([Buffer.from('@echo off\r\nexplorer "%APPDATA%\\'),Buffer.from(sjis),Buffer.from('"\r\n')]));
+ fs.writeFileSync(path.join(g,'delete-save.bat'),'del /F /Q "%APPDATA%\\Vendor\\Game2\\*"\r\necho %APPDATA%\r\n');
+ const loc=Saves.locate(game,P.env);assert.equal(loc.ok,true,loc.why);
+ const ps=loc.places.filter(p=>p.predicted).map(p=>path.relative(P.env.APPDATA,p.path)).sort();
+ assert.deepEqual(ps,[path.join('Vendor','Game2'),path.join('まどそふと','ハミダシ')].sort(),'Shift-JIS path decoded, wildcard dropped, bare %APPDATA% ignored');});
+
 test('saves: no place -> not tested; too big -> not tested; unguarded writes are found',()=>{const P=pc();
  const bare=path.join(P.base,'Games','Bare');fs.mkdirSync(bare,{recursive:true});fs.writeFileSync(path.join(bare,'Bare.exe'),'MZ');fs.writeFileSync(path.join(bare,'setting.ini'),'a');
  const none=Saves.locate({exe:path.join(bare,'Bare.exe'),engine:'',title:'Bare Game'},P.env);assert.equal(none.ok,false);assert.equal(none.why,'找不到存档位置','settings files alone are not a save place');
@@ -123,7 +146,7 @@ test('driver: waits for the window, skips the intro by polling, clicks はじめ
  assert.ok(intro.some(a=>a.do==='click')&&intro.some(a=>a.vk===VK.enter)&&intro.some(a=>a.vk===VK.esc)&&intro.some(a=>a.vk===VK.ctrl),JSON.stringify(intro));
  const load=step({menu:[{role:'button',text:'つづきから',x:100,y:100,w:100,h:30}]});assert.ok(!load.some(a=>a.do==='click'&&a.x===150),'never Load');
  const start=step({menu:[{role:'button',text:'つづきから',x:100,y:100,w:100,h:30},{role:'button',text:'はじめから',x:100,y:200,w:100,h:30}]});
- assert.deepEqual(start,[{do:'click',x:150,y:215}]);
+ assert.deepEqual(start,[{do:'click',x:150,y:215,watch:'start'}]);
  const adv=step({lines:1});assert.deepEqual(adv[0],{do:'keydown',vk:VK.ctrl},'fast forward from the first line');
  const shot=step({lines:3});assert.ok(shot.some(a=>a.do==='shot'&&a.tag==='line-3'));
  step({lines:4,choices:1});t+=600;const pickIt=step({lines:4,choices:1,menu:[{role:'choice',text:'A',x:400,y:300,w:200,h:40}]});assert.deepEqual(pickIt,[{do:'click',x:500,y:320}]);
@@ -177,7 +200,7 @@ test('service: a stopped run is retried later; no save place blocks; a Steam bui
  assert.equal(Pick.candidates([{...game,seedStatus:'skeleton'}],{state:svc.load(P.root)}).length,1,'tried again');
  const bare=path.join(P.base,'Games','Bare');fs.mkdirSync(bare,{recursive:true});fs.writeFileSync(path.join(bare,'Bare.exe'),'MZ');
  const b=await svc.testOne(P.root,{id:'9',title:'Bare',exe:path.join(bare,'Bare.exe'),exeKey:H('4')},{deps:{env:P.env,runner:async()=>{throw new Error('must not run');}}});assert.deepEqual(b,{verdict:'blocked',why:'no-save-place'});
- fs.writeFileSync(path.join(P.game,'steam_api64.dll'),'x');
+ fs.writeFileSync(path.join(P.game,'steam_api64.dll'),'MZ Valve Corporation');
  const s=await svc.testOne(P.root,{...game,steamAppId:'1144400'},{deps:{env:P.env,steamRunning:()=>false,runner:async()=>{throw new Error('must not run');}}});assert.deepEqual(s,{verdict:'skipped',why:'steam-not-running'});
  /* with Steam running: the app id is there for the run and gone after (the game still goes through Steam) */
  let seen=null;await svc.testOne(P.root,{...game,steamAppId:'1144400',exeKey:H('5')},{deps:{env:P.env,steamRunning:()=>true,report:async()=>({}),runner:async o=>{seen=fs.readFileSync(path.join(P.game,'steam_appid.txt'),'utf8');fs.mkdirSync(o.runDir,{recursive:true});return {cleanupConfirmed:true,pid:1,shots:[]};}}});

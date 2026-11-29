@@ -19,9 +19,11 @@
 .tv-cover.touch .tv-face,.tv-holo.touch .tv-face{box-shadow:0 22px 40px -18px #000,0 0 0 1px color-mix(in srgb,var(--g-gold) 50%,transparent)}
 .tv-art{position:absolute;inset:0}
 .tv-glare,.tv-foil{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .3s}
+/* Keep the short opacity fade even when reduced motion disables the card's movement. */
+.tv-card :is(.tv-glare,.tv-foil){transition:opacity .3s ease-out!important;transition-duration:.3s!important}
 .tv-glare{background:radial-gradient(circle at var(--px) var(--py),rgba(255,255,255,.55),rgba(255,255,255,.08) 28%,transparent 55%);mix-blend-mode:overlay}
 .tv-foil{background:linear-gradient(115deg,transparent 20%,hsl(var(--hue) 90% 70% / .55) 38%,hsl(calc(var(--hue) + 90deg) 90% 70% / .5) 50%,hsl(calc(var(--hue) + 180deg) 90% 70% / .45) 62%,transparent 80%);background-size:220% 220%;background-position:var(--px) var(--py);mix-blend-mode:color-dodge}
-.tv-card.touch .tv-glare{opacity:1}.tv-card.touch .tv-foil{opacity:.55}
+.tv-card:not([data-busy]):hover .tv-glare{opacity:1}.tv-card:not([data-busy]):hover .tv-foil{opacity:.55}
 .tv-marks i{position:absolute;width:22px;height:22px;border:1px solid color-mix(in srgb,var(--g-t1) 40%,transparent);z-index:4;pointer-events:none}.tv-marks i:nth-child(1){left:2.4vw;top:2.4vh;border-right:0;border-bottom:0}.tv-marks i:nth-child(2){right:2.4vw;top:2.4vh;border-left:0;border-bottom:0}.tv-marks i:nth-child(3){left:2.4vw;bottom:2.4vh;border-right:0;border-top:0}.tv-marks i:nth-child(4){right:2.4vw;bottom:2.4vh;border-left:0;border-top:0}
 .tv-scene{position:absolute;right:4vw;bottom:calc(15vh + 100px);z-index:6;font-family:var(--tv-mono);font-size:11px;letter-spacing:.35em;color:var(--g-t2)}.tv-scene b{color:var(--g-gold);font-weight:400}
 .tv-index{position:absolute;left:4%;bottom:4%;font-family:var(--g-serif);font-size:34vmin;line-height:.8;color:transparent;-webkit-text-stroke:1px color-mix(in srgb,var(--g-t1) 12%,transparent);user-select:none}
@@ -84,7 +86,14 @@
 .tv-script p.on{color:var(--g-t1);background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--tv-a) 22%,transparent),transparent)}
 .tv-script p:hover{color:var(--g-gold)}
 .tv-sno{display:inline-block;margin-block-end:10px;font-family:var(--tv-mono);font-size:11px;letter-spacing:0;color:var(--g-gold);text-combine-upright:all}
-.tv-cover{cursor:pointer;transform-style:preserve-3d}
+/* 2026-11-27 (user: 按住卡牌往下压 打光有分界) the cast shadow sits 40px behind the card; in a shared 3D context a pressed or turned card dipped behind it and
+ the shadow cut a hard dark line across the art. At rest, pressed or turned by hand the cover is drawn flat, so the shadow always paints under the card.
+ A draw keeps the old 3D flight (its depth comes from sharing the scene's perspective); during it the shadow fades out, so the flying card never meets it */
+.tv-cover{cursor:pointer;transform-style:flat;--tv-dissolve-ms:720}
+.tv-cover[data-busy]{transform-style:preserve-3d}
+.tv-cover .tv-cshadow{transition:opacity .25s ease-out}.tv-cover[data-busy] .tv-cshadow{opacity:0}
+.tv-face>.tv-dissolve{width:100%;height:100%;pointer-events:none}
+.tv-cover[data-spinning],.tv-home[data-spinning]{cursor:grabbing}
 .tv-flip{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform}
 .tv-flip>.tv-face,.tv-back{backface-visibility:hidden;-webkit-backface-visibility:hidden}
 .tv-back{position:absolute;inset:0;border-radius:10px;overflow:hidden;display:grid;place-items:center;transform:rotateY(180deg);opacity:0;pointer-events:none;background:linear-gradient(128deg,rgba(255,236,210,.13) 0%,rgba(255,236,210,0) 34%,rgba(255,236,210,0) 62%,rgba(255,236,210,.06) 100%),url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 .85 0 0 0 0 .7 0 0 0 .22 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),radial-gradient(85% 65% at 50% 45%,#4a1219 0%,#260a0f 58%,#0f0507 100%);background-size:auto,120px 120px,auto;box-shadow:inset 0 0 0 6px #0f0507,inset 0 0 0 7px #c9995a,inset 0 0 0 9px #0f0507,inset 0 0 0 9.6px rgba(201,153,90,.45),inset 0 1px 0 9.6px rgba(255,230,190,.08),inset 0 0 70px rgba(0,0,0,.65),0 30px 60px -30px #000}

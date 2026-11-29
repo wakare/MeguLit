@@ -45,11 +45,11 @@
  .tomoyo-menu-tabs button svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
  .tomoyo-menu-tabs button{background:transparent!important;border:0!important}
  .tomoyo-menu-tabs button:hover{background:color-mix(in srgb,var(--mg-text) 5%,transparent)!important;color:var(--mg-text)!important}
- .tomoyo-menu-tabs button[aria-selected=true]{background:var(--mg-tint)!important;color:var(--mg-accent)!important;font-weight:700}
+ .tomoyo-menu-tabs button[aria-selected=true]{background:var(--mg-tint)!important;color:var(--tome-picture-accent,var(--mg-accent))!important;font-weight:700}
  .tomoyo-menu-tabs button[aria-selected=true]::before{content:"";position:absolute;left:-10px;top:22%;bottom:22%;width:3px;border-radius:0 3px 3px 0;background:var(--mg-accent)}
  .tomoyo-menu-content{padding:8px 24px 22px!important;scroll-behavior:smooth}
  .tomoyo-cn-dialog label{font-size:12.5px!important;color:var(--mg-text)!important;letter-spacing:.01em}
- .tomoyo-cn-dialog .tomoyo-slider-value{float:right;min-width:30px;text-align:center;padding:0 6px;border-radius:3px;background:var(--mg-tint);color:var(--mg-accent)!important;font:600 11.5px/1.6 Consolas,"Cascadia Mono",monospace!important}
+ .tomoyo-cn-dialog .tomoyo-slider-value{float:right;min-width:30px;text-align:center;padding:0 6px;border-radius:3px;background:var(--mg-tint);color:var(--tome-picture-accent,var(--mg-accent))!important;font:600 11.5px/1.6 Consolas,"Cascadia Mono",monospace!important}
  .tomoyo-cn-dialog input:not([type=range]):not([type=checkbox]):not([type=color]),.tomoyo-cn-dialog select{min-height:36px;border-radius:10px!important;border:1px solid var(--mg-line)!important;background-color:color-mix(in srgb,var(--mg-base) 75%,transparent)!important;transition:border-color .15s,box-shadow .15s}
  .tomoyo-cn-dialog input:not([type=range]):not([type=checkbox]):focus,.tomoyo-cn-dialog select:focus{outline:none;border-color:var(--mg-accent)!important;box-shadow:0 0 0 3px var(--mg-tint)}
  .tomoyo-cn-dialog select{-webkit-appearance:none;appearance:none;padding-right:32px!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:right 11px center!important}
@@ -77,9 +77,9 @@
  .tomoyo-cn-dialog .tomoyo-cn-grid{gap:4px 16px!important}
  .tomoyo-cn-dialog button:not(.tomoyo-menu-tabs button){border-radius:10px;transition:background .15s,border-color .15s,color .15s}
  .tomoyo-cn-dialog section button,.tomoyo-cn-dialog fieldset button,.tomoyo-v4-settings button{padding:7px 14px;margin:10px 8px 0 0;border:1px solid var(--mg-line);background:transparent;color:var(--mg-text);cursor:pointer}
- .tomoyo-cn-dialog section button:hover,.tomoyo-cn-dialog fieldset button:hover,.tomoyo-v4-settings button:hover{border-color:var(--mg-accent);color:var(--mg-accent)}
+ .tomoyo-cn-dialog section button:hover,.tomoyo-cn-dialog fieldset button:hover,.tomoyo-v4-settings button:hover{border-color:var(--mg-accent);color:var(--tome-picture-accent,var(--mg-accent))}
   /* Filled accent buttons (save) keep white text on hover/press: red text on the red fill made the label vanish. */
-  .tomoyo-v4-settings button.tome-voice-save:is(:hover,:active,:focus-visible),.tomoyo-cn-dialog button.tome-voice-save:is(:hover,:active,:focus-visible){color:#fff!important;border-color:transparent!important;filter:brightness(1.08)}
+  .tomoyo-v4-settings button.tome-voice-save:is(:hover,:active,:focus-visible),.tomoyo-cn-dialog button.tome-voice-save:is(:hover,:active,:focus-visible){color:var(--tome-picture-on-accent,#fff)!important;border-color:transparent!important;filter:brightness(1.08)}
  .tomoyo-cn-dialog footer{padding:14px 22px!important;gap:10px!important;background:color-mix(in srgb,var(--mg-surface) 92%,#000 8%)!important}
  .tomoyo-cn-dialog footer button{min-width:84px;border-radius:10px!important;font-weight:600}
  .tomoyo-cn-dialog footer button:hover{border-color:color-mix(in srgb,var(--mg-text) 30%,transparent)!important}
@@ -95,37 +95,37 @@
  /* ── Word cards ───────────────────────────────────────────────────────── */
  .mg-ai-lines{display:flex;flex-direction:column;gap:7px;white-space:normal}
  .mg-ai-row{display:grid;grid-template-columns:auto 1fr;gap:9px;align-items:baseline;line-height:1.65;font-size:13.5px}
- .mg-ai-tag{font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;color:var(--mg-accent);background:var(--mg-tint);white-space:nowrap}
+ .mg-ai-tag{font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;color:var(--tome-picture-accent,var(--mg-accent));background:var(--mg-tint);white-space:nowrap}
  .tomoyo-selection-card{border-radius:16px!important;border:1px solid color-mix(in srgb,var(--mg-text) 9%,transparent)!important;box-shadow:0 18px 50px rgba(0,0,0,.42)!important;animation:mg-in .16s var(--mg-ease)}
  .tomoyo-selection-card footer button,.tomoyo-v4-actions button{border-radius:10px!important;transition:border-color .15s,color .15s,background .15s}
- .tomoyo-selection-card footer button:hover,.tomoyo-anki-button:hover{border-color:var(--mg-accent)!important;color:var(--mg-accent)!important}
- .tomoyo-speak-button{border-radius:50%!important;background:var(--mg-tint)!important;border-color:transparent!important;color:var(--mg-accent)}
+ .tomoyo-selection-card footer button:hover,.tomoyo-anki-button:hover{border-color:var(--mg-accent)!important;color:var(--tome-picture-accent,var(--mg-accent))!important}
+ .tomoyo-speak-button{border-radius:50%!important;background:var(--mg-tint)!important;border-color:transparent!important;color:var(--tome-picture-accent,var(--mg-accent))}
  .tomoyo-speak-button:hover:not(:disabled){background:color-mix(in srgb,var(--mg-accent) 24%,transparent)!important}
  .tomoyo-card-bar{gap:7px!important}
  .tomoyo-card-bar .mg-ai-btn{display:inline-flex!important;align-items:center;gap:6px;padding:6px 12px 6px 10px!important;border-radius:999px!important;border:1px solid color-mix(in srgb,var(--mg-text) 16%,transparent)!important;background:color-mix(in srgb,var(--mg-text) 6%,transparent)!important;color:var(--mg-text)!important;font-weight:600!important;font-size:12.5px!important;line-height:1.2;cursor:pointer;box-shadow:0 1px 0 color-mix(in srgb,#fff 6%,transparent) inset,0 1px 2px rgba(0,0,0,.25);transition:background .15s,border-color .15s,color .15s,transform .08s}
- .tomoyo-card-bar .mg-ai-btn:hover{border-color:color-mix(in srgb,var(--mg-accent) 70%,transparent)!important;background:var(--mg-tint)!important;color:var(--mg-accent)!important}
+ .tomoyo-card-bar .mg-ai-btn:hover{border-color:color-mix(in srgb,var(--mg-accent) 70%,transparent)!important;background:var(--mg-tint)!important;color:var(--tome-picture-accent,var(--mg-accent))!important}
  .tomoyo-card-bar .mg-ai-btn:active{transform:translateY(1px)}
- .tomoyo-card-bar .mg-ai-btn[aria-pressed=true]{border-color:var(--mg-accent)!important;background:var(--mg-tint)!important;color:var(--mg-accent)!important}
+ .tomoyo-card-bar .mg-ai-btn[aria-pressed=true]{border-color:var(--mg-accent)!important;background:var(--mg-tint)!important;color:var(--tome-picture-accent,var(--mg-accent))!important}
  .tomoyo-card-bar .mg-ai-btn svg,.tomoyo-anki-button svg{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
  .tomoyo-card-bar .mg-ai-btn[data-loading] svg,.tomoyo-anki-button:disabled svg{animation:mg-spin .9s linear infinite}
  @keyframes mg-spin{to{transform:rotate(360deg)}}
- .tomoyo-selection-card .tomoyo-anki-button{display:inline-flex!important;align-items:center;gap:5px;padding:6px 14px 6px 11px!important;border-radius:999px!important;border:1px solid var(--mg-accent)!important;background:var(--mg-accent)!important;color:#fff!important;font-weight:700!important;font-size:12.5px!important;cursor:pointer;box-shadow:0 2px 8px color-mix(in srgb,var(--mg-accent) 35%,transparent);transition:filter .15s,transform .08s}
- .tomoyo-selection-card .tomoyo-anki-button:hover{filter:brightness(1.1);color:#fff!important}
+ .tomoyo-selection-card .tomoyo-anki-button{display:inline-flex!important;align-items:center;gap:5px;padding:6px 14px 6px 11px!important;border-radius:999px!important;border:1px solid var(--mg-accent)!important;background:var(--mg-accent)!important;color:var(--tome-picture-on-accent,#fff)!important;font-weight:700!important;font-size:12.5px!important;cursor:pointer;box-shadow:0 2px 8px color-mix(in srgb,var(--mg-accent) 35%,transparent);transition:filter .15s,transform .08s}
+ .tomoyo-selection-card .tomoyo-anki-button:hover{filter:brightness(1.1);color:var(--tome-picture-on-accent,#fff)!important}
  .tomoyo-selection-card .tomoyo-anki-button:active{transform:translateY(1px)}
  .tomoyo-selection-card .tomoyo-anki-button:disabled{opacity:.7;cursor:progress}
  .tomoyo-selection-card .tomoyo-ai-result{margin:12px 16px 14px!important;padding:12px 14px!important;border:1px solid color-mix(in srgb,var(--mg-accent) 26%,transparent)!important;border-left:1px solid color-mix(in srgb,var(--mg-accent) 26%,transparent)!important;border-radius:12px!important;background:color-mix(in srgb,var(--mg-accent) 6%,transparent)!important;white-space:normal!important}
- .tomoyo-selection-card .tomoyo-ai-result>strong{display:flex!important;align-items:center;gap:6px;font-size:11.5px!important;letter-spacing:.04em;margin:0 0 10px!important;color:var(--mg-accent)!important}
+ .tomoyo-selection-card .tomoyo-ai-result>strong{display:flex!important;align-items:center;gap:6px;font-size:11.5px!important;letter-spacing:.04em;margin:0 0 10px!important;color:var(--tome-picture-accent,var(--mg-accent))!important}
  .tomoyo-selection-card .tomoyo-ai-result>strong::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 6px currentColor}
  .mg-ai-row{grid-template-columns:44px 1fr!important}.mg-ai-tag{text-align:center}
  .mg-sum{display:flex;flex-direction:column;gap:6px}
  .mg-sum-row{display:grid;grid-template-columns:22px 1fr;gap:10px;align-items:start;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--mg-text) 4%,transparent);border:1px solid transparent}
  .mg-sum-row[data-match]{border-color:color-mix(in srgb,var(--mg-accent) 55%,transparent);background:var(--mg-tint)}
  .mg-sum-num{font-style:normal;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:700;color:var(--mg-sub);background:color-mix(in srgb,var(--mg-text) 9%,transparent)}
- .mg-sum-row[data-match] .mg-sum-num{color:#fff;background:var(--mg-accent)}
+ .mg-sum-row[data-match] .mg-sum-num{color:var(--tome-picture-on-accent,#fff);background:var(--mg-accent)}
  .mg-sum-row b{display:block;font-size:13.5px;line-height:1.5;color:var(--mg-text)}
  .mg-sum-row span{display:block;font-size:12.5px;line-height:1.6;color:var(--mg-sub)}
  .mg-sum-note{margin-top:4px;padding:8px 10px;border-radius:10px;font-size:12.5px;line-height:1.65;color:var(--mg-text);background:color-mix(in srgb,var(--mg-accent) 10%,transparent)}
- .mg-sum-note em{font-style:normal;font-weight:700;color:var(--mg-accent);margin-right:6px}
+ .mg-sum-note em{font-style:normal;font-weight:700;color:var(--tome-picture-accent,var(--mg-accent));margin-right:6px}
  .mg-sum-extra{font-size:12.5px;line-height:1.65;color:var(--mg-sub)}
  .tomoyo-speak-button svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
  `;
@@ -152,13 +152,17 @@
  const release=()=>{if(!dragging)return;dragging=null;bubble.classList.remove('mg-on');};
  document.addEventListener('pointerup',release,true);document.addEventListener('pointercancel',release,true);addEventListener('blur',release);
 
- const icons={calibrate:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="2"/>',translate:'<path d="M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.6 5.5 7M11 5c-.7 3.5-3.2 6.5-6.5 8"/><path d="m12 21 4.5-10 4.5 10M13.6 17.5h5.8"/>',text:'<path d="M4 19 9 5l5 14M5.8 14h6.4"/><path d="M15.5 12.2a3 3 0 1 1 0 4.6M20 10v9"/>',layout:'<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14h18M7 17h6"/>',mask:'<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/>',learn:'<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5M8 7h8M8 11h5"/>',log:'<path d="M5 4h11l3 3v13H5z"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4.5"/>',voice:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',misc:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',about:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>'};
+ const icons={calibrate:'<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="2"/>',translate:'<path d="M4 5h9M8.5 3v2M6 5c.6 3 2.6 5.6 5.5 7M11 5c-.7 3.5-3.2 6.5-6.5 8"/><path d="m12 21 4.5-10 4.5 10M13.6 17.5h5.8"/>',text:'<path d="M4 19 9 5l5 14M5.8 14h6.4"/><path d="M15.5 12.2a3 3 0 1 1 0 4.6M20 10v9"/>',layout:'<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 14h18M7 17h6"/>',mask:'<path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/>',learn:'<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5M8 7h8M8 11h5"/>',log:'<path d="M5 4h11l3 3v13H5z"/><path d="M8.5 9h7M8.5 12.5h7M8.5 16h4.5"/>',voice:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',hotkeys:'<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/>',misc:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',about:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>'};
  const aiIcons={explain:'<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',summary:'<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',anki:'<path d="M12 5v14M5 12h14"/>'};
  const speaker='<path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>';
  function svg(paths){return '<svg viewBox="0 0 24 24" aria-hidden="true">'+paths+'</svg>';}
+ /* the key row under the menu title: the keys chosen in 热键 (web/hotkeys.js), written in the page language; repainted when either changes */
+ function paintKeys(h){const H=window.MeguHotkeys;h.innerHTML=(H?H.hintRow(window.__tomeI18n?.get?.()||'zh'):'')+'<span>拖动滑块即时预览</span><span>在台词上拖选文字：查词、加 Anki 或收藏句子</span>';}
+ const repaintKeys=()=>{for(const h of document.querySelectorAll('.tomoyo-menu-header small[data-mg-keys]'))paintKeys(h);};
+ window.MeguHotkeys?.onChange(repaintKeys);addEventListener('tome-language-change',repaintKeys);
  function decorate(){
   for(const b of document.querySelectorAll('.tomoyo-menu-tabs button[data-menu-key]:not([data-mg-icon])')){const icon=icons[b.dataset.menuKey];if(!icon)continue;b.dataset.mgIcon='1';b.insertAdjacentHTML('afterbegin',svg(icon));}
-  for(const h of document.querySelectorAll('.tomoyo-menu-header small:not([data-mg-keys])')){h.dataset.mgKeys='1';h.innerHTML='<span><kbd>Alt+M</kbd>绑定窗口</span><span><kbd>Alt+T</kbd>开关菜单</span><span><kbd>Alt+H</kbd>开关内嵌 / 覆盖</span><span><kbd>L</kbd>打开日志</span><span>拖动滑块即时预览</span><span>在台词上拖选文字：查词、加 Anki 或收藏句子</span>';}
+  for(const h of document.querySelectorAll('.tomoyo-menu-header small:not([data-mg-keys])')){h.dataset.mgKeys='1';paintKeys(h);}
   for(const s of document.querySelectorAll('.tomoyo-speak-button:not([data-mg-icon])')){s.dataset.mgIcon='1';s.innerHTML=svg(speaker);}
   // Selection card: AI buttons become pills with icons and show which result is open / loading.
   for(const card of document.querySelectorAll('.tomoyo-selection-card')){
@@ -201,7 +205,7 @@
   .mg-select-pop .mg-opt{position:relative;display:flex;align-items:baseline;gap:6px;padding:7px 30px 7px 12px;border-radius:6px;white-space:nowrap;cursor:pointer;transition:background .1s}
   .mg-select-pop .mg-opt small{color:var(--mg-sub);font-size:11.5px}
   .mg-select-pop .mg-opt[data-active]{background:color-mix(in srgb,var(--mg-text) 8%,transparent)}
-  .mg-select-pop .mg-opt[aria-selected=true]{color:var(--mg-accent);font-weight:650;background:var(--mg-tint)}
+  .mg-select-pop .mg-opt[aria-selected=true]{color:var(--tome-picture-accent,var(--mg-accent));font-weight:650;background:var(--mg-tint)}
   .mg-select-pop .mg-opt[aria-selected=true]::before{content:"";position:absolute;left:3px;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--mg-accent)}
   .mg-select-pop .mg-opt[aria-selected=true]::after{content:"";position:absolute;right:11px;top:50%;width:9px;height:5px;margin-top:-4px;border:solid var(--mg-accent);border-width:0 0 2px 2px;transform:rotate(-45deg)}
   .mg-select-pop .mg-opt[aria-disabled=true]{opacity:.4;cursor:default}

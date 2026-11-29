@@ -24,7 +24,7 @@ const kit=require('./kit.cjs');/* E577 shared engine kit */
 //   capcom-msg Capcom Unity Ace Attorney scriptmessage bundles, Japanese + the Chinese bundle (capcom-msg.cjs)
 //   vgprompter Doki Doki Literature Club Plus! XOR'd language bundles, Japanese + Chinese by line hash (vgprompter.cjs)
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const xp3=require('./xp3.cjs');
+const xp3=require('./xp3.cjs'),{choiceScan}=require('./ks-choice.cjs');
 const KANA=/[ぁ-ゖァ-ヺ]/g;
 /* E577 kit.decodeText: BOM, strict UTF-8, then Shift-JIS / GBK */
 const decode=kit.decodeText;
@@ -37,12 +37,15 @@ const walk=(dir,depth,test,out=[])=>kit.walk(dir,depth,test,out);
 // Text lines are what is left of a line after its tags; command lines (@...), labels (*...) and tag-only lines are
 // anchors when they hold no text a translation would change.
 function parseKs(buf){
- const lines=[],anchors=[],ruby=[],voices=[],vt=voiceRef.tracker();let script=false,cont=false;
- for(const raw of decode(buf).split(/\r?\n/)){const t=raw.trim();if(!t||t[0]===';')continue;
+ const lines=[],anchors=[],ruby=[],voices=[],vt=voiceRef.tracker(),choices=[],cs=choiceScan();let script=false,cont=false;
+ // a choice set ends at [s] or a page clear; it sits after the lines read so far (the option lines themselves stay in lines)
+ const flush=()=>{const o=cs.take();if(o)choices.push({after:lines.length-1,options:o});};
+ for(const raw of decode(buf).split(/\r?\n/)){if(cs.stop)flush();const t=raw.trim();if(!t||t[0]===';')continue;
   // a command whose line ends in "\" goes on to the next line (女王蜂の王房 window positions)
   if(cont){vt.see(t);cont=t.endsWith('\\');continue;}if((t[0]==='@'||t[0]==='[')&&t.endsWith('\\')){vt.see(t);cont=true;continue;}
   // TJS between [iscript] and [endscript] is code, not text (女王蜂の王房 staff roll)
   if(/^[@[]iscript\b/i.test(t)){script=true;continue;}if(script){if(/^[@[]endscript\b/i.test(t))script=false;continue;}
+  if(t[0]!=='*')cs.feed(t[0]==='@'?'['+t.slice(1)+']':t);
   if(t[0]==='@'||t[0]==='*'){vt.see(t);if(ascii(t))anchors.push(t);continue;}
   // A tag whose name is Japanese is a macro that prints that word (女王蜂の王房: [輝夜] [めのう] for character names,
   // [輝夜ruby] with its reading, [漢字'よみ] for ruby); keep the word, drop the reading.
@@ -51,7 +54,7 @@ function parseKs(buf){
   const pairs=[];for(const m of t.matchAll(/\[\[|\[([぀-ヿ一-鿿々ー]+)'([^\]]+)\]/g))if(m[1])pairs.push([m[1],m[2]]);if(pairs.length)ruby[lines.length]=pairs;
   lines.push(text);}
  // the game's own readings ([漢字'よみ]), only when the script has any
- const out=ruby.length?{lines,anchors,ruby:lines.map((_,i)=>ruby[i]||null)}:{lines,anchors};const v=voiceRef.keep(lines.map((_,i)=>voices[i]||null));if(v)out.voices=v;return out;
+ flush();const out=ruby.length?{lines,anchors,ruby:lines.map((_,i)=>ruby[i]||null)}:{lines,anchors};const v=voiceRef.keep(lines.map((_,i)=>voices[i]||null));if(v)out.voices=v;if(choices.length)out.choices=choices;return out;
 }
 function xp3Scenes(file,test){let t;try{t=xp3.list(file);}catch{return [];}if(!t)return [];
  // An entry flagged "protected" can still be stored as plain text (女王蜂の王房): try the first one and keep the
@@ -429,6 +432,36 @@ const siglus={
   });
  },
  parse:parseDbs,test:DBS,
+ // SceneZH declares the language column IDs and binds dialogue and choices to serials.
+ storyRestorePlanner(dir,nameId){
+  let info;
+  try{
+   const file=dbsSceneFile(dir);
+   if(!file||path.basename(file).toLowerCase()!=='scenezh.pck')return null;
+   info=slotLayout(file);
+  }catch{return null;}
+  const {layout,slots}=info;
+  if(!layout||!slots.size||[layout.ja,layout.zh].some(id=>id===50||id===nameId))return null;
+  return (name,table)=>{
+   if(!table.unicode||!/^text\d+\.dbs$/i.test(name)||dbsScope(table,name)!=='script')return null;
+   const col=(id,isText)=>{
+    const matches=c=>c.id===id;
+    const index=table.columns.findIndex(matches);
+    if(index<0||index!==table.columns.findLastIndex(matches))return -1;
+    return (table.columns[index].type===0x53)===isText?index:-1;
+   };
+   const from=col(layout.ja,true),to=col(layout.zh,true),serial=col(500,false);
+   if(from<0||to<0||serial<0)return null;
+   const ids=table.cells.map(row=>row[serial]),seen=new Set(),duplicates=new Set();
+   for(const id of ids){if(seen.has(id))duplicates.add(id);seen.add(id);}
+   const rows=[];
+   for(let r=0;r<ids.length;r++){
+    const text=table.cells[r][from];
+    if(text&&!duplicates.has(ids[r])&&slots.get(ids[r])?.text===text)rows.push(r);
+   }
+   return rows.length?{from,to,rows}:null;
+  };
+ },
  // E450 voices: the release's Scene.pck keeps its original sources, where a KOE call comes before each spoken line
  voiceLines:dir=>require('./siglus-source.cjs').voiceLines(dir),
  /* 2026-11-13 (Summer Pockets Steam, Chinese install: the opening poem is a picture of the Chinese column's text): every other
@@ -497,8 +530,8 @@ const siglus={
 const os=require('node:os');
 const MEDIA_XP3=/^(?:bg|fg|ev|sd)?image|^(?:bgm|voice|sound|se|movie|video|thum|emote|font|sysse)/i;
 const cxArchives=dir=>{try{return fs.readdirSync(dir).filter(f=>/\.xp3$/i.test(f)&&!MEDIA_XP3.test(f)).map(f=>path.join(dir,f));}catch{return [];}};
-const cxCache=(file,version=7)=>{const st=fs.statSync(file);return path.join(os.tmpdir(),'megulit-cx',crypto.createHash('sha256').update(path.resolve(file).toLowerCase()+'|'+st.size+'|'+st.mtimeMs+'|'+version).digest('hex').slice(0,24)+'.json');};
-const cxRetryCache=file=>cxCache(file,'7-hx-2025');
+const cxCache=(file,version=8)=>{const st=fs.statSync(file);return path.join(os.tmpdir(),'megulit-cx',crypto.createHash('sha256').update(path.resolve(file).toLowerCase()+'|'+st.size+'|'+st.mtimeMs+'|'+version).digest('hex').slice(0,24)+'.json');};
+const cxRetryCache=file=>cxCache(file,'8-hx-2025');
 const cxBuilds=new Map(),cxMemo=new Map(),cxQueue=[],cxStarted=new Map();let cxRunning=false;
 const finishedCxWorkers=new WeakSet();
 let cxProbe=null;
@@ -532,7 +565,7 @@ function cxDocs(file){
   }
  }catch{return null;}
  // Keep the earlier scenes available while rebuilding caches that omitted Riddle PSB files.
- let legacy=null;try{legacy=cxCachedDocs(cxCache(file,6));}catch{}
+ let legacy=null;for(const v of [7,6])try{legacy=cxCachedDocs(cxCache(file,v));if(legacy)break;}catch{}
  if(cxProbe)return legacy;
  if(!cxBuilds.has(out)){
   // Only archives that look like cx KiriKiri (encrypted entries) are worth a worker; one worker at a time.
@@ -607,8 +640,11 @@ const kirikiriCx={
  parse(buf){const doc=JSON.parse(buf.toString('utf8')),lines=[],zh=[],ruby=[],voices=[];
   /* the Chinese slot is found by its text (ATRI: ja/en/zh-Hans/zh-Hant; PureStation: ja/zh-Hans/zh-Hant; 9-nine-: ja/en/zh-Hant) */
   const slot=chineseSlot(doc.scenes.flatMap(s=>s.rows)),order=slot>0?[slot]:[2,3];
-  for(const scene of doc.scenes)scene.rows.forEach((row,k)=>{lines.push(row[0]||'');zh.push(unquoteSlot(order.map(i=>row[i]).find(Boolean)||'',row[0]||''));ruby.push(scene.ruby?.[k]?.length?scene.ruby[k]:null);voices.push(scene.voices?.[k]||null);});
-  const v=voiceRef.keep(voices);return v?{lines,anchors:[],zh,ruby,voices:v}:{lines,anchors:[],zh,ruby};},
+  const choices=[];
+  for(const scene of doc.scenes){scene.rows.forEach((row,k)=>{lines.push(row[0]||'');zh.push(unquoteSlot(order.map(i=>row[i]).find(Boolean)||'',row[0]||''));ruby.push(scene.ruby?.[k]?.length?scene.ruby[k]:null);voices.push(scene.voices?.[k]||null);});
+   // the scene's menu (selects, cached by cx-worker) comes after its last line
+   const options=(scene.selects||[]).map(o=>typeof o==='string'?o:o?.text).filter(t=>typeof t==='string'&&t);if(options.length)choices.push({after:lines.length-1,options});}
+  const v=voiceRef.keep(voices),out={lines,anchors:[],zh,ruby};if(v)out.voices=v;if(choices.length)out.choices=choices;return out;},
  test:()=>false,
  // The release's own Simplified (else Traditional) Chinese slot is the translation of each Japanese line.
  patchLines(base,found){let any=false;const list=base.map(scene=>{const zh=scene.zh||[];if(!zh.some(Boolean))return scene;any=true;return {...scene,patched:true,lines:scene.lines.map((t,k)=>zh[k]||t)};});if(any)return list;
@@ -821,6 +857,7 @@ const {engine:sia,isGameExecutable:isSiaExecutable}=require('./sia.cjs');
 const cmvs=require('./cmvs.cjs').engine,lucifen=require('./lucifen.cjs').engine,kaguya=require('./kaguya.cjs').engine,lcse=require('./lcse.cjs').engine,yuka=require('./yuka.cjs').engine;
 const systemnnn=require('./systemnnn.cjs').engine,liar=require('./liar.cjs').engine,ast=require('./ast.cjs').engine;
 /* E581–E584 group 3: QLIE packs, Entis GLS (NOA + Cotopha .csx), AliceSoft System 3.x (ALD + SCO, System39.ain), Marble (.mbl) */
+const arcg=require('./arcg.cjs').engine;
 const qlie=require('./qlie.cjs').engine,entis=require('./entis.cjs').engine,alicesoft=require('./alicesoft.cjs').engine,marble=require('./marble.cjs').engine;
 /* E585 record-stream family (kit): Tmr-Hiro, NekoSDK, Ikura, ExHIBIT, EAGLS; archive layer + generic scan: Seraph, Interheart */
 const tmrhiro=require('./tmrhiro.cjs').engine,nekosdk=require('./nekosdk.cjs').engine,ikura=require('./ikura.cjs').engine,exhibit=require('./exhibit.cjs').engine,eagls=require('./eagls.cjs').engine,seraph=require('./seraph.cjs').engine,interheart=require('./interheart.cjs').engine;
@@ -842,7 +879,7 @@ const eushully=require('./eushully.cjs').engine;
 const rugp=require('./rugp.cjs').engine;
 const F4A_SCAN=require('./archive-scan.cjs').ENGINES;
 const siglusPck=require('./siglus-pck.cjs').engine;
-const ENGINES={'adapter-pack':adapterPack,'nitroplus-n4':nitroplusN4,'kirikiri-lang':kirikiriLang,tyrano,kirikiri,artemis,renpy,siglus,'siglus-pck':siglusPck,'kirikiri-cx':kirikiriCx,'kirikiri-dump':kirikiriDump,'kirikiri-ks':kirikiriKs,hunex,fpd,yuris,aquaplus,'aquaplus-pck':aquaplusPck,'leaf-pak':leafPak,nscripter,'unity-text':unityText,higurashi,mages,'capcom-msg':capcomMsg,'spike-wad':spikeWad,pwaat,naninovel,yarnspinner,utage,'mages-cpk':magesCpk,aokana,'unity-assets':unityAssets,drv3,catsystem2,rpgmaker,wolf,avg32,'nitro-npk':nitroNpk,'nitro-pak':nitroPak,'nitro-npa':nitroNpa,iga,paz,bruns,'re-pak':rePak,fvp,advhd,kogado,reallive,vgprompter,majiro,softpal,sia,systemnnn,liar,rgss,silky,tmrhiro,nekosdk,ikura,exhibit,eagls,ast,seraph,interheart,nexas,malie,shiinario,cmvs,lucifen,kaguya,lcse,yuka,qlie,entis,alicesoft,marble,rugp,...webbundle,plaintext:require('./plaintext.cjs').engine,circus,whale,ddsystem,aoi,kid,...makers,escude,eushully,pjadv,luca,stuff,stcm2,slg:F4A_SCAN.slg,cpk:F4A_SCAN.cpk,evbox:F4A_SCAN.evbox,ism:F4A_SCAN.ism,glib2:F4A_SCAN.glib2,tanuki:F4A_SCAN.tanuki,yaneurao:F4A_SCAN.yaneurao,rits:F4A_SCAN.rits,bluegale:F4A_SCAN.bluegale,cyberworks:F4A_SCAN.cyberworks,dxlib:F4A_SCAN.dxlib,garbro};
+const ENGINES={'adapter-pack':adapterPack,'nitroplus-n4':nitroplusN4,'kirikiri-lang':kirikiriLang,tyrano,kirikiri,artemis,renpy,siglus,'siglus-pck':siglusPck,'kirikiri-cx':kirikiriCx,'kirikiri-dump':kirikiriDump,'kirikiri-ks':kirikiriKs,hunex,fpd,yuris,aquaplus,'aquaplus-pck':aquaplusPck,'leaf-pak':leafPak,nscripter,'unity-text':unityText,higurashi,mages,'capcom-msg':capcomMsg,'spike-wad':spikeWad,pwaat,naninovel,yarnspinner,utage,'mages-cpk':magesCpk,aokana,'unity-assets':unityAssets,drv3,catsystem2,rpgmaker,wolf,avg32,'nitro-npk':nitroNpk,'nitro-pak':nitroPak,'nitro-npa':nitroNpa,iga,paz,bruns,'re-pak':rePak,fvp,advhd,kogado,reallive,vgprompter,majiro,softpal,sia,systemnnn,liar,rgss,silky,tmrhiro,nekosdk,ikura,exhibit,eagls,ast,seraph,interheart,nexas,malie,shiinario,cmvs,lucifen,kaguya,lcse,yuka,qlie,arcg,entis,alicesoft,marble,rugp,...webbundle,plaintext:require('./plaintext.cjs').engine,circus,whale,ddsystem,aoi,kid,...makers,escude,eushully,pjadv,luca,stuff,stcm2,slg:F4A_SCAN.slg,cpk:F4A_SCAN.cpk,evbox:F4A_SCAN.evbox,ism:F4A_SCAN.ism,glib2:F4A_SCAN.glib2,tanuki:F4A_SCAN.tanuki,yaneurao:F4A_SCAN.yaneurao,rits:F4A_SCAN.rits,bluegale:F4A_SCAN.bluegale,cyberworks:F4A_SCAN.cyberworks,dxlib:F4A_SCAN.dxlib,garbro};
 // The engine whose running scripts this folder holds, if any can be read.
 const acceptsExecutable=(id,executable)=>id!=='sia'||!executable||isSiaExecutable(executable);
 function readable(id,dir){let scenes;try{scenes=ENGINES[id].scenes(dir);}catch{return false;}

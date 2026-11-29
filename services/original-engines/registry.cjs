@@ -198,8 +198,10 @@ const ENGINES=[
  {name:'CloudNovel',hook:null,generic:true,test:f=>f.names.some(n=>/cloudnovel/i.test(n))},
  {name:'HTMLVN',hook:null,generic:true,test:f=>f.names.some(n=>/htmlvn/i.test(n))},
  {name:'HTML5 / Electron / NW.js',hook:null,generic:true,test:f=>f.inspect(dir=>require('./webbundle.cjs').probe(dir,'html5'))},
- // Keep SIA last so any existing folder match, including SoftPal, NeXAS and Tmr-Hiro PACs, takes priority.
+ // Keep SIA after established folder matches so any existing PAC match, including SoftPal, NeXAS and Tmr-Hiro PACs, takes priority.
  {name:'SIA-Soft',hook:null,test:f=>f.has(/^1055\.exe$/i)&&f.inspect(require('./sia.cjs').probe)},
+ // Preserve established engine fingerprints when a folder also ships an ARCG side archive.
+ {name:'Will ARCG',hook:null,test:f=>f.inspect(require('./arcg.cjs').matches)},
 ];
 /* the readers of each engine */
 const READERS={"BGI / Ethornell":["bgi"],
@@ -250,6 +252,7 @@ const READERS={"BGI / Ethornell":["bgi"],
  "NEKOPACK":["nekosdk"],
  "Marble":["marble"],
  "rUGP (age)":["rugp"],
+ "Will ARCG":["arcg"],
  "Seraph":["seraph"],
  "ExHIBIT":["exhibit"],
  "Escude":["escude"],"ARCGameEngine (Eushully)":["eushully"],"PJADV":["pjadv"],"Luca System":["luca"],"ISM":["ism"],"Enigma Virtual Box":["evbox"],"GLib2":["glib2"],"Cyberworks (C,system)":["cyberworks"],"DxLib":["dxlib"],
@@ -308,4 +311,16 @@ function identify(f){return ENGINES.find(e=>e.test(f))||null;}
 function engineOf(dir){return identify(listing(dir));}
 /* the readers to try first for a folder: those of the engine the fingerprints name */
 function readersFor(dir){const e=engineOf(dir);return e?e.readers:[];}
-module.exports={ENGINES,READERS,listing,identify,engineOf,readersFor};
+/* 2026-11-27 MeguLit-Adapter: the last fallback, outside ENGINES so the library and the reader choice stay as they were. LunaHook's
+   own static engine checks (lunahook-fingerprints.json, tools/lunahook-fingerprints.cjs; FILE = the first target, FILE_ANY = any,
+   FILE_ALL = all; '*' within one path segment, '/' or '\' between segments, case-insensitive).
+   lunaHook(dir) -> [{cls, arch}] every LunaHook engine class whose files are there, in the data's order */
+let lunaRules=null;
+function lunaHook(dir){if(!lunaRules)try{lunaRules=require('./lunahook-fingerprints.json').rules||[];}catch{lunaRules=[];}
+ const listCache=new Map(),list=d=>{const k=d.toLowerCase();if(!listCache.has(k)){let n=[];try{n=fs.readdirSync(d);}catch{}listCache.set(k,n);}return listCache.get(k);};
+ const seg=s=>new RegExp('^'+s.replace(/[.+?^${}()|[\]\\]/g,'\\$&').replace(/\*/g,'.*')+'$','i');
+ const has=target=>{const parts=String(target).split(/[\\/]+/).filter(Boolean);let dirs=[dir];
+  for(let i=0;i<parts.length;i++){const re=seg(parts[i]),next=[];for(const d of dirs)for(const n of list(d))if(re.test(n))next.push(path.join(d,n));if(!next.length)return false;dirs=next.slice(0,16);}return true;};
+ const out=[];for(const r of lunaRules){const t=r.targets||[];const ok=r.check==='FILE'?has(t[0]):r.check==='FILE_ANY'?t.some(has):r.check==='FILE_ALL'?t.length>0&&t.every(has):false;if(ok)out.push({cls:r.cls,arch:r.arch});}
+ return out;}
+module.exports={ENGINES,READERS,listing,identify,engineOf,readersFor,lunaHook};
