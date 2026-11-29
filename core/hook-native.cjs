@@ -780,6 +780,11 @@ class HookNative{
      the Chinese line after it, shown in the reader and sent to translation. A tail after the closing quote that opens with a
      quote mark and holds no kana is not part of the Japanese line. */
   {const cut=text.replace(/([」』])\s*["“”][^ぁ-ゖァ-ヺ」』]*$/,'$1');if(cut!==text&&/[ぁ-ゖァ-ヺ]/.test(cut)){this.trace('foreign tail after the closing quote dropped '+JSON.stringify(text.slice(cut.length,cut.length+20)));text=cut;}}
+  /* fork (wakare, Phantom of Inferno Nitro Archive): the hand-found hook sometimes gets the new paragraph with earlier text in front of
+     it, the paragraph itself included ("A\nB\nC\nA\nB" while the game shows A B). For such games the last lines that already occurred
+     earlier in the same text are the line on screen. */
+  if(this.fixedHookGame){const L=text.split('\n'),n=L.length,same=(a,b)=>a.trim()===b.trim();
+   for(let k=Math.floor(n/2);k>=1;k--){const tail=L.slice(n-k);let hit=false;for(let i=0;i+k<=n-k&&!hit;i++)hit=tail.every((l,j)=>same(l,L[i+j]));if(hit&&tail.join('').trim()){this.trace('fixed hook: earlier text in front of the paragraph dropped ('+n+' -> '+k+' lines)');text=tail.join('\n');break;}}}
   if(!text.trim())return;
   /* 2026-11-13 multi-language container (サノバウィッチ 日简繁): the game's own Chinese track is this line's official translation */{const zh=require('./language-tracks.cjs').chineseTrack(scriptSource(cleanSource(m.text,name,String(m.sourceCode||''))),text);if(zh){const k=text.replace(/\s+/g,'');(this.trackPairs||(this.trackPairs=new Map())).set(k,zh);if(this.trackPairs.size>4000)this.trackPairs.delete(this.trackPairs.keys().next().value);}}
   /* E320 WITCH ON THE HOLY NIGHT (flow page): its title-screen help ("Change text display speed.Change auto-scroll speed." ...) came through the dialogue hook
