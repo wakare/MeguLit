@@ -1295,7 +1295,7 @@ class HookNative{
     screen when the stream that sent the shown line has been silent for 12 s while other streams changed to three or more
     different short labels (menu buttons, titles). Clock/number-only samples and prose do not count, so a player reading
     slowly or a ticking UI never clears a real line. The reader is cleared with an empty line; the next real line shows as usual. */
- leaveCheck(){try{const now=this.now(),threads=this.state?.hookThreads||[],L=this.leave||(this.leave={samples:new Map(),labels:new Set(),since:0});
+ leaveCheck(){/* fork (wakare): on a hand-found hook the other streams are glyph noise (font names, archive names, doubled glyphs), not menu labels: 12 s without a new line counted as "left the dialogue" and emptied the reader while the player idled */if(this.fixedHookGame)return false;try{const now=this.now(),threads=this.state?.hookThreads||[],L=this.leave||(this.leave={samples:new Map(),labels:new Set(),since:0});
   if(L.since!==this.lastSourceAt){L.since=this.lastSourceAt;L.labels.clear();}
   const selected=threads.find(t=>t.selected)?.id||'';
   for(const t of threads){const sample=String(t.sample||'').trim(),old=L.samples.get(t.id);L.samples.set(t.id,sample);if(t.id===selected||!sample||old===sample)continue;
