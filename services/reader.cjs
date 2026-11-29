@@ -457,7 +457,11 @@ class Reader{
  /* One translation per line: a later, better answer replaces the compositor's copy too, so the overlay row and the compositor never show two different translations of one sentence (#1128) */
  compositorText(text,translation,language){try{if(this.active()&&language===this.targetLanguage()&&translation)this.gal?.compositor?.text?.(String(text||''),translation);}catch{}}
  /* One line through the fallback chain (services/translation-chain.cjs). options: the reader's resolved options. */
- async chainTranslate(text,options,{id=null,current:previous=()=>true,foreground,quiet=false,detached=quiet}={}){if(!this.active())throw Error('READER_DISABLED');const current=()=>this.active()&&previous();const requestLanguage=this.targetLanguage(options),cacheLanguage=requestLanguage;const chain=require('./translation-chain.cjs');this.loadKeys();
+ /* fork (wakare): identical requests in flight share one call. The translation guard asks again at 0.6 / 1.5 / 3 s while the line is
+    still untranslated; with a local model (3-4 s a line) that sent the same line four times and the model generated it four times */
+ chainTranslate(text,options,ctx={}){this.chainInflight??=new Map();const key=JSON.stringify([String(text),options?.provider||'',options?.baseUrl||'',options?.model||'',this.targetLanguage(options),!!(ctx.detached??ctx.quiet)]);
+  const hit=this.chainInflight.get(key);if(hit)return hit;const p=this.chainTranslateOnce(text,options,ctx);this.chainInflight.set(key,p);const done=()=>{if(this.chainInflight.get(key)===p)this.chainInflight.delete(key);};p.then(done,done);return p;}
+ async chainTranslateOnce(text,options,{id=null,current:previous=()=>true,foreground,quiet=false,detached=quiet}={}){if(!this.active())throw Error('READER_DISABLED');const current=()=>this.active()&&previous();const requestLanguage=this.targetLanguage(options),cacheLanguage=requestLanguage;const chain=require('./translation-chain.cjs');this.loadKeys();
   let localInstalled=false;try{localInstalled=!!this.runtime.local().status().installed&&this.runtime.models().status().models.some(m=>m.installed);}catch{}
   const strict=this.zeroLatencyEnabled(requestLanguage);
   const profiles=strict&&this.folder?readJSON(path.join(this.folder,'translation-profiles.json')):{};
