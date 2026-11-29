@@ -115,6 +115,10 @@
      }
     }finally{for(const [k,v,p] of saved){if(v)inline.setProperty(k,v,p);else inline.removeProperty(k);}}
    }
+   /* fork: before the translation is in (a local model takes a few seconds) a long Japanese line already runs past the bottom; it is
+      lifted at once from its own extent, not only once the translation lands */
+   else if(lift){const win=cn?.closest('.sentence-window'),jp=win?.querySelector('.sentence-text');
+    if(jp&&!jp.hidden){const r=jp.getBoundingClientRect(),bottom=r.bottom-s0;if(r.height>0&&bottom>limit){const top=win.getBoundingClientRect().top-s0;up=Math.max(0,Math.min(Math.ceil(bottom-limit),Math.floor(top-clientTop-MARGIN)));}}}
    if(next!==fit||shift!==-up||cap!==room){fit=next;shift=-up;room=cap;set();}
   }
   function check(){frame=0;
