@@ -22,6 +22,8 @@ upstream base: 5fb83e59 (v1.4.26)
   the AnkiConnect address when it is 朝凪's `http://127.0.0.1:8787/megulit/anki`; any other address sends nothing). 朝凪
   counts the gaps of at most 3 minutes between lines as Japanese study time. `services/asanagi-play.cjs`, wired in
   `services/reader.cjs` next to the voice-harvest line hook. Test: `validation/asanagi-play.test.cjs`.
+  When the reader attaches to a game it also posts `{"game", "warm": true}` once, so 朝凪 starts loading the local
+  translation model before the first line (it counts no play time); 朝凪 keeps the model loaded while lines keep coming.
 
 ## Putting the fork onto the installed MeguLit (no full build)
 
