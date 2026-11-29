@@ -48,7 +48,13 @@
       for (const segment of own || splitReading(token.surface, token.reading)) result.push({ start: offset + segment.start, end: offset + segment.end, reading: segment.reading });
       cursor = index + token.surface.length;
     }
-    return result;
+    return sane(text, result);
+  }
+  /* fork (wakare): ruby only over kanji and only in kana. A line the game wrote in English (「Let's start his test.」) got ' and i
+     printed over Let's / his / Don't: readings the tokenizer gave Latin tokens */
+  function sane(text, list) {
+    const chars = [...String(text || '')];
+    return list.filter(a => /[ぁ-ゖァ-ヺー]/.test(String(a.reading || '')) && chars.slice(a.start, a.end).some(kanji));
   }
   // Dictionary readings that ignore context. Sudachi reads 私 as わたくし (its dictionary form) everywhere, which is wrong for
   // ordinary speech: use わたし unless the sentence is clearly formal (わたくしども, humble/polite set phrases).
@@ -81,8 +87,8 @@
         else for (const part of splitReading(base, reading)) extra.push({ start: i + part.start, end: i + part.end, reading: part.reading, game: true });
       }
     }
-    if (!extra.length) return list;
-    return list.filter(a => !taken.slice(a.start, a.end).some(Boolean)).concat(extra).sort((a, b) => a.start - b.start);
+    if (!extra.length) return sane(text, list);
+    return sane(text, list.filter(a => !taken.slice(a.start, a.end).some(Boolean)).concat(extra).sort((a, b) => a.start - b.start));
   }
   const api = { kana, splitReading, annotations, contextual, withGameRuby, chineseLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
