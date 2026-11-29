@@ -18,6 +18,10 @@ upstream base: 5fb83e59 (v1.4.26)
   (`lookupWord`, `translationAndFurigana`, `gameMediaRecording`, `pickSentenceVoice`, `ensureSpeech`, `ttsWord`,
   `ttsSentence`, `prepareNoteModel`, `sendToAnki`, `saveToWordBook`), the total, and a later `cardLater` line when vocal
   separation finishes. Screenshots get their own `screenshot` line. `services/card-timing.cjs`, wired in `services/reader.cjs`.
+- **Play time for 朝凪.** Each new game line posts `{"game"}` to the 朝凪 backend on this PC (`/megulit/play`, derived from
+  the AnkiConnect address when it is 朝凪's `http://127.0.0.1:8787/megulit/anki`; any other address sends nothing). 朝凪
+  counts the gaps of at most 3 minutes between lines as Japanese study time. `services/asanagi-play.cjs`, wired in
+  `services/reader.cjs` next to the voice-harvest line hook. Test: `validation/asanagi-play.test.cjs`.
 
 ## Putting the fork onto the installed MeguLit (no full build)
 
