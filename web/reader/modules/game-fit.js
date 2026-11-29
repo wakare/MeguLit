@@ -132,6 +132,13 @@
    if(geometry!==clientGeometry){clientGeometry=geometry;reset();}
    if(notice){fitNotice(win,client);return;}
    if(win.classList.contains('tomoyo-hook-reader')&&win.querySelector('.sentence-text')){
+    /* fork (wakare): the game's own row breaks are kept unwrapped (data-megulit-native-breaks: white-space pre), but our larger type made a
+       row run past the box and the game window (Phantom 「あのとき、彼女……アインは明らかに殺意を込めてナイフを振ってきた。」). Such a line also
+       wraps at the box edge; decided once per line, so the wrap never flips back and forth with the resize it causes. */
+    {const jp=win.querySelector('.sentence-text'),key=jp.textContent;if(jp.dataset.forkWrap!==undefined&&jp.dataset.forkWrap!==key){jp.style.removeProperty('white-space');delete jp.dataset.forkWrap;}
+     if(jp.dataset.forkWrap===undefined){const right=Math.min(w.innerWidth,(info.clientX+info.clientWidth)/dpr)-MARGIN,r=jp.getBoundingClientRect();
+      const over=jp.scrollWidth>jp.clientWidth+2||[...jp.querySelectorAll('.char-token')].some(t=>t.getBoundingClientRect().right>Math.min(right,r.right+2));
+      if(over){jp.style.setProperty('white-space','pre-wrap','important');jp.dataset.forkWrap=key;}}}
     fitTranslation(win.querySelector('.tomoyo-cn-output'),Math.min(client.bottom,w.innerHeight)-MARGIN,Math.max(0,client.top));return;
    }
    /* measured with the current shift taken out, so moving up is decided again from the real place */
