@@ -20,15 +20,24 @@ git -C $repo diff --binary $Base HEAD -- $paths | Set-Content -LiteralPath $patc
 $files = @(git -C $repo diff --name-only $Base HEAD -- $paths)
 if (-not $files.Count) { Write-Output 'No fork changes under web/services/core.'; exit 0 }
 $version = (Get-Content -LiteralPath (Join-Path $Install 'data\update-installed.json') -Raw | ConvertFrom-Json).version
+# files the fork adds itself (not upstream's): never staged from the install, where an earlier deploy left a copy (an update keeps
+# files it does not ship), so the patch always creates them fresh, and never backed up as originals
+$added = @(git -C $repo diff --name-only --diff-filter=A $Base HEAD -- $paths)
+$backup = Join-Path $Install "cache\fork-backup\$version"
 $stage = Join-Path $env:TEMP ('megulit-fork-stage-' + $PID)
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($f in $files) { $src = Join-Path $Install $f; if (Test-Path -LiteralPath $src) { New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $stage $f)) | Out-Null; Copy-Item -LiteralPath $src (Join-Path $stage $f) } }
+foreach ($f in $files) {
+ if ($added -contains $f) { continue }
+ # the untouched upstream file: the backup of this version when an earlier run made one (a second run then patches the original,
+ # not its own output), else the installed file
+ $src = Join-Path $backup $f; if (-not (Test-Path -LiteralPath $src)) { $src = Join-Path $Install $f }
+ if (Test-Path -LiteralPath $src) { New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $stage $f)) | Out-Null; Copy-Item -LiteralPath $src (Join-Path $stage $f) }
+}
 Push-Location $stage
 try { git apply --ignore-whitespace --check $patch; if ($LASTEXITCODE) { throw "Fork patch does not apply to installed $version" }; if ($DryRun) { Write-Output "Applies cleanly to $version`: $($files -join ', ')"; exit 0 }; git apply --ignore-whitespace $patch; if ($LASTEXITCODE) { throw 'git apply failed' } } finally { Pop-Location }
-$backup = Join-Path $Install "cache\fork-backup\$version"
 foreach ($f in $files) {
  $dst = Join-Path $Install $f
- if ((Test-Path -LiteralPath $dst) -and -not (Test-Path -LiteralPath (Join-Path $backup $f))) { New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $backup $f)) | Out-Null; Copy-Item -LiteralPath $dst (Join-Path $backup $f) }
+ if (($added -notcontains $f) -and (Test-Path -LiteralPath $dst) -and -not (Test-Path -LiteralPath (Join-Path $backup $f))) { New-Item -ItemType Directory -Force (Split-Path -Parent (Join-Path $backup $f)) | Out-Null; Copy-Item -LiteralPath $dst (Join-Path $backup $f) }
  New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
  Copy-Item -LiteralPath (Join-Path $stage $f) $dst -Force
 }
