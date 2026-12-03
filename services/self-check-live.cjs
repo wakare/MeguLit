@@ -61,6 +61,8 @@ function inputOf(s){const st=admittedStored(s),sh=feed.forExe(s.shared,s.key,s.i
  return out;}
 function applyLayer(s){try{const p=require('../core/owner-tests.cjs').apply(Profiles.profileFor(inputOf(s)),s.reader.gal?.hooks?.ownerTestGrant,{exe:s.exe,engine:s.profile?.engine});s.profile=p;/* Cardinal's tape keeps the lines this game's rules replay */require('../core/cardinal/tape.cjs').keep(p.cardinal?.lines);s.reader.gal?.setGameProfile?.(p,s.input);}catch{}}
 /* which layer wins (see above) */
+/* fork (wakare): a game the owner hand-found a hook code for (data/hook-codes.json, inserted by the fork's HookBridge) counts as owner-ok: the owner checked its hide by hand, and an unmeasured calibration or the relay's copy of it must not take it to read mode (Phantom since 2026-11-29: the hide sensors never report on its hide-only stream, calibration stored read, the original text stayed and the reader box floated off). A gate trip still steps it down. */
+function fixedHook(s){try{const path=require('node:path'),fs=require('node:fs'),exe=path.basename(String(s.input?.exe||s.exe||'')).toLowerCase(),codes=JSON.parse(fs.readFileSync(path.join(s.reader.root,'data','hook-codes.json'),'utf8'));return !!exe&&Object.keys(codes).some(k=>k.split('|')[0].toLowerCase()===exe);}catch{return false;}}
 function choose(s){const st=admittedStored(s),sh=feed.forExe(s.shared,s.key,s.input?.exe||s.exe,{pinned:true});
  const gate=st?.source==='gate',superseded=gate&&supersedesGate(profileInput(s,sh),st);
  if(gate&&!superseded)return {from:'local-gate',mode:'read',settings:st.settings,reason:st.reason||''};
@@ -69,7 +71,7 @@ function choose(s){const st=admittedStored(s),sh=feed.forExe(s.shared,s.key,s.in
  /* 2026-11-21 (1.4.22 test, ファタモルガーナの館: a calibration this PC stored as read mode took the game out of the hide mode the
     owner confirmed) a built-in seed that is verified or owner-ok is official too: this PC's own calibration does not override it
     (the gate's step-down above still does) */
- {const ss=superseded?'owner-ok':s.profile?.seedStatus;if(ss==='verified'||ss==='owner-ok'||ss==='read')return {from:'seed',mode:ss==='read'?'read':'hide',settings:null,reason:ss==='read'?'内置 seed：这部游戏只显示译文':''};}
+ {const ss=superseded||fixedHook(s)?'owner-ok':s.profile?.seedStatus;if(ss==='verified'||ss==='owner-ok'||ss==='read')return {from:'seed',mode:ss==='read'?'read':'hide',settings:null,reason:ss==='read'?'内置 seed：这部游戏只显示译文':''};}
  if(st)return {from:'local',mode:st.mode,settings:st.settings,reason:st.reason||''};
  if(sh)return {from:'shared',mode:sh.mode,settings:sh.settings,reason:sh.mode==='read'?'多数玩家在这部游戏上自检未过线':''};
  return null;}
