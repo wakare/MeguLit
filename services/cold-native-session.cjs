@@ -10,7 +10,8 @@ function runInWorker(opts,{forker=fork,spawner=spawn,stopTimeoutMs=12000,onState
  const error=code=>Object.assign(Error(code),{code});
  const send=m=>{if(worker&&!workerClosed)try{const ready=worker.send(m,e=>{helper?.stdout?.resume?.();if(e&&!workerClosed){failure=String(e.message||e);nativeStop();}});if(ready===false)helper?.stdout?.pause?.();}catch(e){failure=String(e.message||e);nativeStop();}};
  const nativeStop=()=>{if(helper&&!helperClosed&&!nativeStopSent){nativeStopSent=true;try{if(!helper.stdin.destroyed&&!helper.stdin.writableEnded)helper.stdin.end('kill\n');}catch{}}};
- const state=patch=>{try{onState({at:new Date().toISOString(),helperAlive:!!helper&&!helperClosed,workerAlive:!!worker&&!workerClosed,...patch});}catch(e){failure='cleanup journal: '+String(e.message||e);nativeStop();}};
+ let gameSeen=false;const pids=new Set(),alive=p=>{try{process.kill(p,0);return true;}catch(e){return e?.code==='EPERM';}};
+ const state=patch=>{if(Number.isInteger(patch.game?.pid))gameSeen=true;for(const p of [patch.owner?.pid,patch.game?.pid,patch.helperPid])if(Number.isInteger(p)&&p>0)pids.add(p);try{onState({at:new Date().toISOString(),helperAlive:!!helper&&!helperClosed,workerAlive:!!worker&&!workerClosed,...patch});}catch(e){failure='cleanup journal: '+String(e.message||e);nativeStop();}};
  function finish(){
   if(finished||!workerClosed||!helperClosed)return;
   finished=true;clearTimeout(budget);clearTimeout(reapWorker);
@@ -21,7 +22,8 @@ function runInWorker(opts,{forker=fork,spawner=spawn,stopTimeoutMs=12000,onState
  }
  function requestStop(){stopping=true;nativeStop();send({stop:'foreground'});}
  const untrack=background.track(opts.exe,async()=>{
-  if(finished){if(!cleanupSafe||failure)throw error('COLD_CLEANUP_UNCONFIRMED');return;}
+  /* fork (wakare): an unconfirmed run used to hold every later launch until MeguLit restarted. Once the game it reported, the helper and its owner are all gone there is no hidden desktop or muted game left, so let go. With no game reported, a game may run unseen: keep the barrier. */
+  if(finished){if(!cleanupSafe||failure){if(gameSeen&&[...pids].every(p=>!alive(p))){untrack();return;}throw error('COLD_CLEANUP_UNCONFIRMED');}return;}
   requestStop();let timer;
   try{const safe=await Promise.race([closed,new Promise((_,reject)=>{timer=setTimeout(()=>{state({state:helperClosed?'closed-unconfirmed':'alive-unconfirmed'});reject(error('COLD_STOP_TIMEOUT'));},stopTimeoutMs);})]);if(!safe)throw error('COLD_CLEANUP_UNCONFIRMED');}
   finally{clearTimeout(timer);}
@@ -36,7 +38,7 @@ function runInWorker(opts,{forker=fork,spawner=spawn,stopTimeoutMs=12000,onState
    if(helper||stopping){send({type:'cold-native-error',error:'cold run cancelled before spawn'});return;}
    helperClosed=false;cleanupSafe=false;
    try{const file=require('./cold-test-run.cjs').helperPath(opts.root);if(!file)throw Error('ColdDesk unavailable');
-    helper=spawner(file,['run',opts.exe,'--seconds',String(Math.ceil((opts.budgetMs||360000)/1000)+20),'--parent-pid',String(process.pid),...(opts.ignoreInput===true?['--ignore-input']:[]),...(opts.visible===true?['--visible']:[]),...(opts.localeEmulator?.path&&opts.localeEmulator?.guid?['--locale-emulator',opts.localeEmulator.path,'--le-guid',opts.localeEmulator.guid]:[])],{windowsHide:true,stdio:['pipe','pipe','ignore']});}
+    helper=spawner(file,['run',opts.exe,'--seconds',String(Math.ceil((opts.budgetMs||360000)/1000)+20),'--parent-pid',String(process.pid),...(opts.ignoreInput===true?['--ignore-input']:[]),...(opts.visible===true?['--visible']:[]),...(opts.localeEmulator?.path&&opts.localeEmulator?.guid?['--locale-emulator',opts.localeEmulator.path,'--le-guid',opts.localeEmulator.guid]:[])],{windowsHide:true,stdio:['pipe','pipe','ignore']});if(Number.isInteger(helper.pid))pids.add(helper.pid);}
    catch(e){helperClosed=true;cleanupSafe=true;failure=String(e?.message||e);send({type:'cold-native-error',error:failure});send({type:'cold-native-close',code:-1,signal:null});requestStop();finish();return;}
    helper.stdin.on?.('error',e=>{failure=String(e?.message||e);requestStop();});
    helper.stdout.on?.('error',e=>{failure=String(e?.message||e);requestStop();});
