@@ -79,6 +79,11 @@ const OBSERVATIONS={lines:'正文行数',drawn:'阅读层绘制',hideVisible:'�
 /* Old records did not store sensor counts. A finite metric records that its original sample minimum was met;
    repeatRate was only produced after reader drawing. Do not demand new fields from a measured old record. */
 function calibrationAdmission(rec,{thresholds={}}={}){
+ /* fork (wakare): a read record that calibration picked only because the hide sensors had not reported yet (every hide candidate
+    missing observations, none over a limit) is no verdict on hiding either: recalibrate rather than read forever (Phantom
+    2026-11-29: stored "观测不足" read mode; the original text stayed and the reader box floated away from it ever after) */
+ if(rec&&rec.source==='calibration'&&rec.mode==='read'){const hide=(rec.candidates||[]).filter(c=>c?.params?.hideMethod==='hide');
+  if(hide.length&&hide.every(c=>!(c.over||[]).length&&(c.missing||[]).length))return {eligible:false,missing:[...new Set(hide.flatMap(c=>c.missing))]};}
  if(!rec||rec.source!=='calibration'||rec.mode!=='hide')return {eligible:true,missing:[]};
  const m=rec.score?.metrics||{},min=Number.isFinite(+thresholds.minLines)?+thresholds.minLines:DEFAULTS.minLines,missing=[];
  if(!Number.isInteger(rec.score?.lines)||rec.score.lines<min)missing.push('lines');
