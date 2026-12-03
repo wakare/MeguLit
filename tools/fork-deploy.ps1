@@ -41,7 +41,14 @@ foreach ($f in $files) {
  New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
  Copy-Item -LiteralPath (Join-Path $stage $f) $dst -Force
 }
-$exe = Get-Item -LiteralPath (Join-Path $Install 'MeguLit.exe')
+# a file the fork no longer changes (a reverted change) goes back to its upstream original from the backup
+foreach ($d in 'web', 'services', 'core') {
+ $bd = Join-Path $backup $d; if (-not (Test-Path -LiteralPath $bd)) { continue }
+ Get-ChildItem -LiteralPath $bd -Recurse -File | ForEach-Object {
+  $rel = $_.FullName.Substring($backup.Length + 1).Replace('\', '/')
+  if ($files -notcontains $rel) { Copy-Item -LiteralPath $_.FullName (Join-Path $Install $rel) -Force; Write-Output "Restored upstream $rel" }
+ }
+}$exe = Get-Item -LiteralPath (Join-Path $Install 'MeguLit.exe')
 $stamp = '{0}-{1}' -f $exe.Length, [Math]::Floor(([DateTimeOffset]$exe.LastWriteTimeUtc).ToUnixTimeMilliseconds())
 @{ version = "$version-fork"; from = $version; exe = $stamp; files = $files.Count; at = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $Install 'data\hot-update.json') -Encoding utf8NoBOM
 # hand-found hook codes for engines MeguLit does not detect (native/HookBridge.cs InsertFixedCodes)
