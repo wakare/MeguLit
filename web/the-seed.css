@@ -1,25 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The Seed: home banner (a plaque on the right), About section, intro dialog.
+/* The Seed: home capsule (shared with the QQ group, below), About section, intro dialog.
    The plate is always dark so it reads the same in both themes; the picture's glow is the only colour. */
-.tv-home .seed-banner{--sd-gold:#f0c987;--sd-cream:#f7e6bf;position:relative;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:0 14px;padding:0 16px 0 0;overflow:hidden;text-align:left;color:var(--sd-cream);background:#0c0809;border:1px solid color-mix(in srgb,var(--sd-gold) 30%,transparent);cursor:pointer;transition:border-color .25s,transform .25s cubic-bezier(.16,1,.3,1),box-shadow .25s}
-.tv-home .seed-banner:hover{border-color:color-mix(in srgb,var(--sd-gold) 70%,transparent);box-shadow:0 0 22px color-mix(in srgb,var(--sd-gold) 22%,transparent)}
-.tv-home .seed-banner:active{transform:scale(.98)}
-.tv-home .seed-banner:focus-visible{outline:2px solid var(--sd-gold);outline-offset:2px}
-.seed-pic{display:block;align-self:stretch;overflow:hidden;position:relative}
-.seed-pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:35% 50%}
-.seed-pic::after{content:"";position:absolute;inset:0 0 0 40%;background:linear-gradient(90deg,transparent,#0c0809)}
-.seed-txt{display:grid;gap:2px;min-width:0}
-.seed-txt b{font-family:var(--g-serif);font-weight:400;font-size:20px;letter-spacing:.02em;line-height:1.1;color:var(--sd-cream);text-shadow:0 0 14px color-mix(in srgb,var(--sd-gold) 45%,transparent)}
-.seed-txt em{font-style:normal;font-size:11px;letter-spacing:.3em;color:color-mix(in srgb,var(--sd-gold) 85%,transparent)}
-.seed-txt small{font-size:12px;line-height:1.5;color:color-mix(in srgb,var(--sd-cream) 68%,transparent);text-wrap:pretty}
-.seed-go{font-style:normal;font-size:14px;color:var(--sd-gold);transition:transform .25s cubic-bezier(.16,1,.3,1)}
-.tv-home .tv-home .seed-banner:hover .seed-go{transform:translateX(4px)}
-/* a small pill under the top bar: the egg, the name and an arrow */
-.tv-home .seed-banner{position:absolute;left:50%;top:3.2vh;transform:translateX(-50%);z-index:7;width:200px;height:48px;border-radius:999px;padding-right:20px;gap:0 12px;grid-template-columns:auto 1fr auto}
-.tv-home .seed-banner:active{transform:translateX(-50%) scale(.98)}
-.tv-home .seed-pic{width:68px}
-.tv-home .seed-txt b{font-size:16px;white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.seed-banner,.seed-go{transition:none}}
+/* 2026-11-28 (owner: 首页这俩胶囊位置和外观好好美化) the two home entries, The Seed and the QQ group, share one capsule: same height, radius, hairline,
+   icon size and glow. Dark plate with a gold hairline, a small icon (the gold egg for The Seed, a line bubble for QQ); hovering warms the edge and the glow. */
+.tv-home .tv-caps{--cap-gold:#f0c987;--cap-cream:#f7e6bf;position:absolute;z-index:8;display:flex;align-items:center;gap:10px}
+.tv-home .tv-cap{height:36px;box-sizing:border-box;display:inline-flex;align-items:center;gap:8px;padding:0 16px 0 12px;border-radius:999px;color:var(--cap-cream);background:rgba(12,8,9,.86);
+ border:1px solid color-mix(in srgb,var(--cap-gold) 30%,transparent);cursor:pointer;white-space:nowrap;font:400 14px/1 var(--g-serif);letter-spacing:.03em;
+ box-shadow:0 2px 10px rgba(0,0,0,.28);transition:border-color .25s,box-shadow .25s,transform .25s cubic-bezier(.16,1,.3,1),color .25s}
+.tv-home .tv-cap:hover,.tv-home .tv-cap[aria-expanded=true]{border-color:color-mix(in srgb,var(--cap-gold) 72%,transparent);color:#fff2d4;
+ box-shadow:0 0 20px color-mix(in srgb,var(--cap-gold) 24%,transparent),0 2px 10px rgba(0,0,0,.28)}
+.tv-home .tv-cap:active{transform:scale(.97)}
+.tv-home .tv-cap:focus-visible{outline:2px solid var(--cap-gold);outline-offset:2px}
+.tv-home .cap-ico{flex:none;width:18px;height:18px;fill:none;stroke:var(--cap-gold);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.tv-home .cap-txt{min-width:0}
+/* the row sits centred right under the top bar, above the cover card and clear of the figures on the right */
+.tv-home>.tv-caps{left:50%;top:8px;transform:translateX(-50%)}
+.tv-home .cap-egg{width:22px;height:22px;margin:0 -2px 0 -4px;border-radius:50%;object-fit:cover;stroke:none}
+@media (prefers-reduced-motion:reduce){.tv-home .tv-cap{transition:none}}
 /* About section and dialog */
 .seed-hero{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,#f0c987 22%,transparent);background:#0c0809}
 .seed-hero img{display:block;width:100%;height:auto}
@@ -87,28 +84,3 @@ html:not(#u):not(#v):not(#a):not(#b) body dialog.guide-panel[open]>.dev-notice-a
 .dev-notice.seed-panel>.dev-notice-scroll{flex:1 1 0;min-height:0;overflow-y:auto}
 .dev-notice.seed-panel>h2,.dev-notice.seed-panel>.dev-notice-actions{flex:none}
 .dev-notice.seed-panel>.dev-notice-actions{margin-top:0;padding:16px 0 18px}
-/* 11-27 the start flow's forward buttons (下一步 / 完成): a quiet warm-gold plate in the notice's own dark glass, a serif label
-   and a thin arrow that leans forward on hover, instead of the red folded block (user: 「根本不用加入下一页：the seed这种蠢话 丑」) */
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go{
- --go:var(--g-gold,#edb56e);
- display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:12px!important;
- min-width:176px!important;min-height:44px!important;padding:0 24px 0 26px!important;margin-left:auto!important;
- border:1px solid color-mix(in srgb,var(--go) 46%,transparent)!important;border-radius:999px!important;
- background:linear-gradient(180deg,color-mix(in srgb,var(--go) 11%,transparent),color-mix(in srgb,var(--go) 4%,transparent))!important;
- box-shadow:inset 0 1px 0 color-mix(in srgb,var(--go) 14%,transparent),0 10px 26px -18px rgba(0,0,0,.9)!important;
- color:var(--g-t1,#f1e0d2)!important;font:600 15px/1 var(--g-serif,"Sitka Display","Noto Serif SC","Noto Serif JP","Yu Mincho",serif)!important;letter-spacing:.14em!important;
- clip-path:none!important;text-shadow:none!important;transform:none;
- transition:border-color .2s ease,background-color .2s ease,box-shadow .2s ease,color .2s ease,transform .12s ease!important;
-}
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go::before,
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go::after{content:none!important;display:none!important}
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go:hover{
- border-color:color-mix(in srgb,var(--go) 78%,transparent)!important;
- background:linear-gradient(180deg,color-mix(in srgb,var(--go) 18%,transparent),color-mix(in srgb,var(--go) 8%,transparent))!important;
- box-shadow:inset 0 1px 0 color-mix(in srgb,var(--go) 22%,transparent),0 0 22px -6px color-mix(in srgb,var(--go) 40%,transparent),0 10px 26px -18px rgba(0,0,0,.9)!important;
-}
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go:active{transform:translateY(1px)}
-.notice-go .notice-go-arrow{width:20px;height:12px;flex:none;fill:none;stroke:var(--g-gold,#edb56e);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;transition:transform .22s cubic-bezier(.2,.7,.3,1)}
-.notice-go:hover .notice-go-arrow{transform:translateX(4px)}
-@media (prefers-reduced-motion:reduce){.notice-go .notice-go-arrow{transition:none}}
-html:not(#ng1):not(#ng2):not(#ng3):not(#ng4):not(#ng5):not(#ng6):not(#ng7):not(#ng8):not(#ng9):not(#ng10):not(#ng11):not(#ng12):not(#ng13) body .dev-notice-actions>button.notice-go:focus-visible{box-shadow:var(--mgc-focus-halo,0 0 20px -2px color-mix(in srgb,var(--go) 50%,transparent))!important}

@@ -19,16 +19,32 @@ test('the foreign line the game draws on another writable stream is hidden next 
 });
 
 test('hook-control keeps the stream the foreign picker mapped to dialogue; a manual pick is marked',()=>{
- assert.match(read('core/hook-control.cjs'),/foreignPicked=h\.hooks\.foreignPicked&&threads\.find\(x=>x\.id===h\.hooks\.foreignPicked&&x\.embeddable&&!left\.has\(x\.code\)\);(?:\/\*[^*]*\*\/)?const t=foreignPicked\|\|/,'the picked stream wins the ranking, unless the bridge left that hook (E610)');
+ const {HookControl}=require('../core/hook-control.cjs');
+ const current={id:'current',name:'EmbedCurrent',code:'current',selected:true,embeddable:true};
+ const picked={id:'foreign',name:'Other',code:'foreign',embeddable:true};
+ const target={id:'box',name:'TextMeshPro',code:'box',embeddable:true,textTarget:true};
+ const selected=[];
+ const hooks={state:{hookThreads:[current,picked,target]},foreignPicked:picked.id,leftCodes:new Set(),select:id=>selected.push(id)};
+ const control=new HookControl({hooks,state:{bound:true},preferences:{hookHide:true}});
+ control.plan='embed';
+ control.apply();
+ assert.deepStrictEqual(selected,[picked.id],'the foreign picker wins over a higher-ranked writable stream');
+ hooks.leftCodes.add(picked.code);
+ control.apply();
+ assert.deepStrictEqual(selected,[picked.id],'a discarded stream is not selected again');
+ hooks.leftCodes.clear();
+ hooks.separateTextTarget=true;
+ control.apply();
+ assert.deepStrictEqual(selected,[picked.id,target.id],'an independent hide target must be a writable target');
  assert.match(read('services/reader.cjs'),/case 'hookSelect':g\?\.hooks\.select\(r\.id,true\)/);
 });
 
 test('the previous translation goes as soon as the source line changes (a line that only grew keeps it, typewriter-growing.test.cjs)',()=>{
- assert.match(read('web/reader/modules/inject.js'),/if\(output&&text&&text!==bridge\.current&&enabled&&translationVisible&&output\.dataset\.state!=='pending'(?:&&!\(output\.dataset\.state==='ready'&&grown\(bridge\.current,text\)\))?\)\{(?:reserve\(text\);)?window\.TomeTypewriter\?\.stop\(output\);output\.replaceChildren\(\)/);
+ assert.match(read('web/reader/modules/inject.js'),/if\(output&&text&&text!==bridge\.current&&enabled&&translationVisible&&output\.dataset\.state!=='pending'(?:&&!\(output\.dataset\.state==='ready'&&grown\(bridge\.current,text\)\))?\)\{(?:reserve\(text\);)?window\.MeguLitTypewriter\?\.stop\(output\);output\.replaceChildren\(\)/);
 });
 
 test('Chinese never falls back to the partial borrowed-code SubahibiFont, and YaHei comes before SimHei',()=>{
  for(const f of ['web/reader/modules/game-style.js','core/game-style.js']){const s=read(f);
   assert.doesNotMatch(s,/zh:'[^']*SubahibiFont/);assert.doesNotMatch(s,/zh:'[^']*素晴字体/);
-  assert.match(s,/zh:'"TomoyoSubahibiCN","Microsoft YaHei","SimHei",sans-serif'/);}
+  assert.match(s,/zh:'"MeguLitSubahibiCN","Microsoft YaHei","SimHei",sans-serif'/);}
 });

@@ -32,6 +32,16 @@ const hudCopy={
   keys:'Space 裏返す/普通 · 1–4 評価 · F 全画面 · L レイアウト · Esc 終了',fontsFailed:'フォント一覧を読めませんでした。名前を直接入力できます'}
 };
 /* (user 2026-11-14) say why Anki could not do it, instead of the catch-all 「暂时无法完成此操作」 */
+/* 2026-11-28 owner (加个手动重新连接的按钮): 重新连接 says which of these stopped it */
+const RECONNECT={zh:{button:'重新连接 Anki',busy:'正在连接 Anki…（最多约 10 秒）',fixPort:'关闭占用端口的程序并重启 Anki',
+  ANKI_EXECUTABLE_MISSING:'没有找到 Anki：请先安装 Anki，或在 设置 → Anki 里选择 Anki 程序的位置',ANKI_CONNECT_MISSING:'Anki 里还没有装 AnkiConnect 插件，装好并重启 Anki 后再连接',
+  ANKI_RECONNECT_TIMEOUT:'等了 10 秒 AnkiConnect 还没有响应：Anki 可能还在启动、同步，或停在一个弹窗上，稍后再点一次'},
+ ja:{button:'Anki に再接続',busy:'Anki に接続しています…（最大 10 秒ほど）',fixPort:'ポートを使っているプログラムを閉じて Anki を再起動',
+  ANKI_EXECUTABLE_MISSING:'Anki が見つかりません。Anki をインストールするか、設定 → Anki で場所を指定してください',ANKI_CONNECT_MISSING:'AnkiConnect アドオンが入っていません。入れて Anki を再起動してから接続してください',
+  ANKI_RECONNECT_TIMEOUT:'10 秒待っても AnkiConnect が応答しません。Anki が起動中・同期中か、ダイアログで止まっている可能性があります。少し待ってもう一度押してください'},
+ en:{button:'Reconnect to Anki',busy:'Connecting to Anki… (up to about 10 s)',fixPort:'Close what holds the port and restart Anki',
+  ANKI_EXECUTABLE_MISSING:'Anki was not found: install Anki, or choose its program under Settings → Anki',ANKI_CONNECT_MISSING:'The AnkiConnect add-on is not installed in Anki; install it, restart Anki, then connect',
+  ANKI_RECONNECT_TIMEOUT:'AnkiConnect did not answer within 10 s: Anki may still be starting, syncing, or waiting on a dialog. Try again in a moment'}};
 const ankiReasons={
  zh:{ANKI_REVIEW_INACTIVE:'Anki 现在不在复习界面，这一步只能在 Anki 复习中进行',ANKI_MEDIA_MISSING:'这张卡没有找到音频文件（MeguLit 和 Anki 媒体库里都没有）',ANKI_TIMEOUT:'AnkiConnect 超时：Anki 可能卡在弹窗或同步中',
   ANKI_UNAVAILABLE:'连接 AnkiConnect 失败，请确认 Anki 已打开',ANKI_INVALID_RESPONSE:'AnkiConnect 返回了无法识别的结果，请更新插件',ANKI_INVALID_CARD:'卡片编号无效，请刷新',ANKI_FAILED:'Anki 拒绝了这个操作（AnkiConnect 返回错误）',ANKI_CLOSE_REQUIRED:'Anki 尚未关闭（可能正在保存、同步或等待确认），已为你显示 Anki 窗口，请关闭后再重试'},
@@ -39,7 +49,7 @@ const ankiReasons={
   ANKI_UNAVAILABLE:'AnkiConnect に接続できません。Anki が起動しているか確認してください',ANKI_INVALID_RESPONSE:'AnkiConnect の応答を読めません。プラグインを更新してください',ANKI_INVALID_CARD:'カード番号が無効です。再読み込みしてください',ANKI_FAILED:'Anki がこの操作を拒否しました（AnkiConnect のエラー）',ANKI_CLOSE_REQUIRED:'Anki を閉じられませんでした（保存・同期中または確認画面が表示中の可能性があります）。Anki を閉じてから再試行してください'},
  en:{ANKI_REVIEW_INACTIVE:'Anki is not in review, and this only works during an Anki review',ANKI_MEDIA_MISSING:'No audio file was found for this card (neither in MeguLit nor in Anki media)',ANKI_TIMEOUT:'AnkiConnect timed out; Anki may be stuck on a dialog or syncing',
   ANKI_UNAVAILABLE:'Could not reach AnkiConnect; make sure Anki is open',ANKI_INVALID_RESPONSE:'AnkiConnect sent a reply MeguLit cannot read; update the add-on',ANKI_INVALID_CARD:'Invalid card id; refresh the page',ANKI_FAILED:'Anki refused this action (AnkiConnect error)',ANKI_CLOSE_REQUIRED:'Anki stayed open (it may be saving, syncing or waiting on a dialog). Close Anki and try again'}};
-const mixKey='tome-anki-audio-mix',mixChannels=['master','word','sentence','game'];
+const mixKey='megulit-anki-audio-mix',mixChannels=['master','word','sentence','game'];
 const mixLabels={
  zh:['音量混音器','总音量','单词读音','合成例句','游戏原声','控制 MeguLit 卡片内播放的声音'],
  en:['Volume mixer','Master','Word pronunciation','Synthesized example','Original game voice','Controls audio played in MeguLit cards'],
@@ -61,10 +71,11 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
   landing.innerHTML='<div class="eyebrow">'+text.loading+'</div><h2>'+text.ankiReview+'</h2><p class="muted">'+text.ankiStartHint+'</p><div class="review-controls"><span class="spinner"></span></div>';
  }
  landing.classList.add('panel','review-card');
- let status=await api('anki_status');if(!isCurrent())return;
+ /* a status read that fails (service busy, AnkiConnect refused) still draws the deck view as 未连接 with its retry, never an empty tab */
+ let status=await api('anki_status').catch(error=>({connected:false,reason:String(error?.message||error||'')}));if(!isCurrent())return;
  const reason=error=>({ANKI_CARD_CHANGED:text.ankiChanged,ANKI_ANSWER_REQUIRED:text.ankiRequiresAnswer,ANKI_UNSUPPORTED:text.ankiUnsupported,ANKI_AUTH:text.ankiAuth,
   ANKI_PORT_TAKEN:({zh:'AnkiConnect 端口被其他程序占用，请关闭占用 8765 端口的程序后重启 Anki',ja:'AnkiConnect のポートが他のプログラムに使われています',en:'Another program is using the AnkiConnect port'})[document.documentElement.lang.slice(0,
-  2)]||'AnkiConnect port is taken',ANKI_OFFLINE:text.ankiOfflineHint,ANKI_RATING_UNCERTAIN:text.ankiChanged,ANKI_ACTION_PENDING:text.ankiChanged,...ankiReasons[document.documentElement.lang.slice(0,2)]||ankiReasons.zh})[typeof error==='string'?error:error?.message]||
+  2)]||'AnkiConnect port is taken',ANKI_OFFLINE:text.ankiOfflineHint,ANKI_RATING_UNCERTAIN:text.ankiChanged,ANKI_ACTION_PENDING:text.ankiChanged,...ankiReasons[document.documentElement.lang.slice(0,2)]||ankiReasons.zh,...RECONNECT[document.documentElement.lang.slice(0,2)]||RECONNECT.zh})[typeof error==='string'?error:error?.message]||
   text.ankiFailed+'（'+String((typeof error==='string'?error:error?.message)||'?').slice(0,80)+'）';
  async function reload(){try{drawCard(await api('anki_current'));}catch(error){failed(error);}}
  const locale=document.documentElement.lang.startsWith('ja')?'ja':document.documentElement.lang.startsWith('en')?'en':'zh';
@@ -109,13 +120,14 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
    const input=event.target,key=input.dataset.mix;if(!key)return;
    mix[key]=Number(input.value);input.nextElementSibling.value=input.value+'%';
    try{localStorage.setItem(mixKey,JSON.stringify(mix));}catch{}
-   currentFrame?.contentWindow?.postMessage({type:'tome-anki-mix',nonce:currentFrame.dataset.nonce,mix},'*');
+   currentFrame?.contentWindow?.postMessage({type:'megulit-anki-mix',nonce:currentFrame.dataset.nonce,mix},'*');
   });
   mixer.addEventListener('keydown',event=>{if(event.key==='Escape'){mixer.open=false;mixer.querySelector('summary').focus();}});
  }
  // E215.11 (user: Anki was closed but the page still said connected): any request that finds Anki offline switches
  // to the offline view, and the deck view re-checks the connection every few seconds.
  /* 2026-11-12 (user: must be a foolproof one-click install) no Anki on this computer: download, install, AnkiConnect, connect */
+ const macSetup={zh:'请在 Mac 上打开 Anki，前往「工具 → 插件 → 获取插件」，浏览插件目录并按 AnkiConnect 页面说明安装。重启 Anki 后回到这里点「重新连接」',en:'Open Anki on your Mac. In Tools → Add-ons → Get Add-ons, browse the add-on directory and follow the instructions on the AnkiConnect page. Restart Anki, then reconnect here.',ja:'Mac 版 Anki の「ツール → アドオン → アドオンを取得」から一覧を開き、AnkiConnect のページに従ってインストールしてください。Anki を再起動したら、ここで再接続してください'}[locale];
  const INST={zh:{ask:'还没装 Anki？一键安装',title:'还没有安装 Anki',text:'点一下就好：MeguLit 会下载 Anki 官方安装包（约 190 MB）并装好，再自动装上 AnkiConnect 插件、启动并连接，全程不用自己找路径。',tips:['Windows 弹窗问「是否允许更改」时，点「是」',
   'Anki 首次启动时如提示选择语言，请在 Anki 窗口中确认','装好后这里会自动连上，就可以开始复习了'],go:'一键安装 Anki',downloading:'正在下载 Anki',installing:'正在安装（稍等一下，Windows 可能会询问权限）',connecting:'正在启动 Anki 并连接…',
   done:'装好了，正在连接',failed:'没有装成功',targetFailed:'无法安装到 {folder}。请确认目录为空且可写，或手动安装 Anki。',running:'Anki 正在运行，请先关闭 Anki 再点重试，以便安装 AnkiConnect 插件',addonFailed:'AnkiConnect 插件下载或安装失败，请检查网络后重试，或在 设置 → Anki 里安装',retry:'重试',cancelled:'安装被取消了：Windows 询问权限时请点「是」'},
@@ -127,7 +139,7 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
    go:'Install Anki',downloading:'Downloading Anki',installing:'Installing (Windows may ask for permission)',connecting:'Starting Anki and connecting…',done:'Installed, connecting',
    failed:'The installation did not complete',targetFailed:'Could not install to {folder}. Check that the folder is empty and writable, or install Anki manually.',running:'Anki is running; close Anki first and try again so AnkiConnect can be installed',addonFailed:'Could not download or install AnkiConnect; check your connection and try again, or install it from Settings → Anki',retry:'Try again',cancelled:'Cancelled: choose Yes when Windows asks for permission'}}[locale]||null;
  const inst=()=>INST||{ask:'',title:'',text:'',tips:[],go:'',downloading:'',installing:'',connecting:'',done:'',failed:'',targetFailed:'',running:'',addonFailed:'',retry:'',cancelled:''};
- function showInstall(){const t=inst();if(landing.parentElement!==target)target.replaceChildren(landing);
+ function showInstall(){if(status.macHost){toast(macSetup);return;}const t=inst();if(landing.parentElement!==target)target.replaceChildren(landing);
   landing.innerHTML='<h2>'+esc(t.title)+'</h2><p class="muted">'+esc(t.text)+'</p><ol class="anki-install-tips">'+t.tips.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ol><div class="anki-install-bar" hidden><i></i></div><p class="muted u-status" data-install-state hidden></p><div class="review-controls"><button class="primary" data-install-go>'+esc(t.go)+'</button></div>';
   const go=landing.querySelector('[data-install-go]'),bar=landing.querySelector('.anki-install-bar'),fill=bar.querySelector('i'),line=landing.querySelector('[data-install-state]');
   const installError=error=>{
@@ -148,14 +160,14 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
     if(r.phase==='done'){clearInterval(tick);for(let i=0;i<40&&isCurrent();i++){status=await api('anki_status').catch(()=>status);if(status.connected)break;await new Promise(z=>setTimeout(z,
      3000));}if(isCurrent())drawDecks();}
     else if(r.phase==='error'){clearInterval(tick);go.textContent=t.retry;go.disabled=false;go.hidden=false;}},700);};}
- function failed(error){const code=typeof error==='string'?error:error?.message;if(code==='ANKI_EXECUTABLE_MISSING'){if(INST&&isCurrent())showInstall();else toast(copy.missing);
+ function failed(error){const code=typeof error==='string'?error:error?.message;if(code==='ANKI_MAC_SETUP'){toast(macSetup);return;}if(code==='ANKI_EXECUTABLE_MISSING'){if(INST&&isCurrent())showInstall();else toast(copy.missing);
   return;}toast(reason(error));if(code==='ANKI_OFFLINE'&&isCurrent()){status={connected:false,reason:code};drawDecks();}}
  const poll=setInterval(async()=>{if(!isCurrent()){clearInterval(poll);return;}if(currentCard)return;try{const next=await api('anki_status');if(!isCurrent()||currentCard)return;
-  if(next.connected!==status.connected){status=next;drawDecks();}}catch{}},4000);
+  if(next.connected!==status.connected||!!next.canReveal!==!!status.canReveal){status=next;drawDecks();}}catch{}},4000);
  /* (user 2026-11-14) the service sends the card's own clips (MeguLit's copy first); they play here, Anki's player only when none came back */
  let replaying=null;
  function stopReplay(){replaying?.pause();replaying=null;}
- function playClips(clips){stopReplay();const channel=name=>/^tomoyo_g_/i.test(name)?'game':/^tomoyo_s_/i.test(name)?'sentence':/^tomoyo_/i.test(name)?'word':'';
+ function playClips(clips){stopReplay();const channel=name=>/^(?:tomoyo|megulit)_g_/i.test(name)?'game':/^(?:tomoyo|megulit)_s_/i.test(name)?'sentence':/^(?:tomoyo|megulit)_/i.test(name)?'word':''; // @legacy-tomoyo
   const level=key=>Number.isFinite(mix[key])?Math.min(1,Math.max(0,mix[key]/100)):1;const next=i=>{const clip=clips[i];if(!clip||!isCurrent())return;
    const audio=new Audio(clip.src);replaying=audio;audio.volume=level('master')*level(clip.channel||channel(clip.name));audio.onended=()=>{if(replaying===audio)next(i+1);};
    audio.play().catch(()=>{if(replaying===audio&&isCurrent())toast(copy.failed);});};next(0);}
@@ -163,7 +175,7 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
   {cardId:card.cardId});if(isCurrent()&&currentCard===card&&Array.isArray(r?.clips)&&r.clips.length)playClips(r.clips);}catch(error){if(isCurrent())failed(error);}finally{if(button)button.disabled=false;}}
  function playCardAudio(card){
   if(!currentFrame||currentCard!==card)return;
-  currentFrame.contentWindow.postMessage({type:'tome-anki-play-all',nonce:currentFrame.dataset.nonce},'*');
+  currentFrame.contentWindow.postMessage({type:'megulit-anki-play-all',nonce:currentFrame.dataset.nonce},'*');
  }
  /* ---- HUD stage (2026-11-13): no panel box, every part is a block placed by percentage; full screen; custom look ---- */
  const H=globalThis.MeguHud,M=globalThis.MeguAnkiHud,ankiKeyAction=M.keyAction,hc=hudCopy[locale]||hudCopy.zh;
@@ -178,7 +190,7 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
    iframe.allow='autoplay';iframe.referrerPolicy='no-referrer';
   iframe.src='anki-card.html#'+nonce;iframe.dataset.nonce=nonce;
   const play=card.when&&typeof auto==='object'?auto[card.when]||'off':'off';iframe.onload=()=>{if(isCurrent()&&currentFrame===iframe)iframe.contentWindow.postMessage({
-   type:'tome-anki-card',nonce,html:card.html,fit,copy,mix,auto:play,hud:hudMessage()},'*');};return iframe;
+   type:'megulit-anki-card',nonce,html:card.html,fit,copy,mix,auto:play,hud:hudMessage()},'*');};return iframe;
  }
  function stage(){return target.querySelector('.anki-hud');}
  const canvas=()=>stage()?.querySelector('.anki-hud-canvas');
@@ -316,7 +328,7 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
    const rect=H.normRect(r,r,{w:.3,h:.3}),f=box.textContent.trim()?H.fitContent(box,rect.w*c.width/100,rect.h*c.height/100,{max:6,minPx:10}):null;
    if(!f){hostShown[id]=rect;H.applyRect(el,rect);continue;}
    const h=H.hugRect(rect,f.nw,f.nh,c.width,c.height,f.max,f.min);hostShown[id]=h.frame;H.applyRect(el,h.frame);box.style.transform='scale('+h.scale+')';box.style.left=h.ox+'px';box.style.top=h.oy+'px';}
-  if(changed)saveHud();post({type:'tome-anki-hud',frames:{...hostShown}});if(editing&&dock.px===null)placeDock(s,'keep');
+  if(changed)saveHud();post({type:'megulit-anki-hud',frames:{...hostShown}});if(editing&&dock.px===null)placeDock(s,'keep');
  }
  function paintBg(){
   const s=stage();if(!s)return;const bg=s.querySelector('.anki-hud-bg'),b=hud.style.bg;
@@ -335,12 +347,12 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
  function applyHud(){
   const s=stage();if(!s)return;for(const [k,v] of Object.entries(M.cssVars(hud.style)))s.style.setProperty(k,v);
   s.dataset.snap=hud.snap.mode;s.style.setProperty('--hud-grid',hud.snap.grid+'px');
-  placeBlocks();paintBg();post({type:'tome-anki-hud',...hudMessage()});
+  placeBlocks();paintBg();post({type:'megulit-anki-hud',...hudMessage()});
  }
  function setEditing(on){
   editing=!!on;const s=stage();if(!s)return;s.classList.toggle('editing',editing);const box=dockOf(s);dockHome();box.hidden=!editing;if(editing)watchDock();
   s.querySelectorAll('.anki-hud-bar details[open]').forEach(d=>d.open=false);s.querySelector('[data-hud-layout]')?.setAttribute('aria-pressed',String(editing));
-  post({type:'tome-anki-hud',edit:editing});if(editing){delete box.dataset.placed;placeDock(s);(dock.collapsed?box.querySelector('[data-dock-expand]'):box.querySelector('[data-hud-done]'))?.focus({preventScroll:true});}else moving(false);
+  post({type:'megulit-anki-hud',edit:editing});if(editing){delete box.dataset.placed;placeDock(s);(dock.collapsed?box.querySelector('[data-dock-expand]'):box.querySelector('[data-hud-done]'))?.focus({preventScroll:true});}else moving(false);
  }
  function resetHud(){hud={...hud,layout:M.cleanLayout({}),style:M.cleanStyle({}),snap:M.cleanSnap({})};dock={...dock,px:null,py:null};saveDock();saveHud();const s=stage();if(s){mountEdit(s);placeDock(s,true);}applyHud();const bar=s?.querySelector('.anki-hud-bar');if(bar){bar.querySelector('.anki-look')?.remove();mountLook(bar);}}
  /* Full screen: the stage covers the window (fixed, above the top bar) and the window itself goes full screen through
@@ -424,19 +436,26 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
  document.addEventListener('keydown',keydown);
  const messages=event=>{if(!isCurrent()){stop();return;}
   if(!currentFrame||event.source!==currentFrame.contentWindow||event.data?.nonce!==currentFrame.dataset.nonce)return;const d=event.data;
-  if(d.type==='tome-anki-replay')replay(currentCard,target.querySelector('[data-replay]'));
-  else if(d.type==='tome-anki-hud-move'&&Object.hasOwn(M.LAYOUT,d.id)){hud.layout[d.id]=H.normRect(d.rect,M.LAYOUT[d.id]);saveHud();}
-  else if(d.type==='tome-anki-hud-drag')moving(!!d.on);
-  else if(d.type==='tome-anki-hud-frames'&&d.frames&&typeof d.frames==='object'){cardFrames=Object.fromEntries(Object.entries(d.frames).filter(([k])=>Object.hasOwn(M.LAYOUT,k)).map(([k,r])=>[k,H.normRect(r,M.LAYOUT[k],{w:.3,h:.3})]));}
-  else if(d.type==='tome-anki-shot'){shotSrc=/^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(String(d.src||''))?d.src:'';paintBg();}
-  else if(d.type==='tome-anki-key')key(String(d.key||''));
-  else if(d.type==='tome-anki-lookup')lookup(String(d.word||'').slice(0,60));};
+  if(d.type==='megulit-anki-replay')replay(currentCard,target.querySelector('[data-replay]'));
+  else if(d.type==='megulit-anki-hud-move'&&Object.hasOwn(M.LAYOUT,d.id)){hud.layout[d.id]=H.normRect(d.rect,M.LAYOUT[d.id]);saveHud();}
+  else if(d.type==='megulit-anki-hud-drag')moving(!!d.on);
+  else if(d.type==='megulit-anki-hud-frames'&&d.frames&&typeof d.frames==='object'){cardFrames=Object.fromEntries(Object.entries(d.frames).filter(([k])=>Object.hasOwn(M.LAYOUT,k)).map(([k,r])=>[k,H.normRect(r,M.LAYOUT[k],{w:.3,h:.3})]));}
+  else if(d.type==='megulit-anki-shot'){shotSrc=/^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(String(d.src||''))?d.src:'';paintBg();}
+  else if(d.type==='megulit-anki-key')key(String(d.key||''));
+  else if(d.type==='megulit-anki-lookup')lookup(String(d.word||'').slice(0,60));};
  window.addEventListener('message',messages);
  const stop=()=>{stopReplay();window.removeEventListener('message',messages);document.removeEventListener('keydown',keydown);document.removeEventListener('fullscreenchange',fullscreenSync);document.removeEventListener('fullscreenchange',dockHome);window.removeEventListener('resize',dockResize);clearInterval(poll);leaveHud();dockEl?.remove();clearInterval(dockWatch);};stopMessages=stop;
  function progress(s,html){s.querySelector('.anki-hud-progress').innerHTML=html;requestAnimationFrame(placeBlocks);}
  function mountFrame(s,card){stopReplay();currentFrame=frame(card);s.querySelector('.anki-hud-frame-slot').replaceChildren(currentFrame);}
  function drawCard(card){
   if(!isCurrent())return;currentCard=card;currentFrame=null;
+  if(card.hiddenSource){
+   stopReplay();leaveHud();
+   const hint={zh:'当前 Anki 卡片来自已隐藏的游戏',ja:'現在の Anki カードは非表示のゲームに由来します',en:'The current Anki card comes from a hidden game'}[locale];
+   target.innerHTML='<div class="panel"><p>'+esc(hint)+'</p><button class="secondary" data-stop>'+esc(copy.stop)+'</button></div>';
+   target.querySelector('[data-stop]').onclick=stopStudy;
+   return;
+  }
   if(card.done){drawDone(card);return;}
   const s=shell();
   toolbar(s,(card.hasAudio?'<button class="text-button" data-replay>'+copy.play+'</button>':'')+'<button class="text-button" data-fit aria-pressed="'+fit+'">'+(fit?copy.fit:copy.original)+'</button><button class="text-button" data-reload>'+text.ankiRefresh+'</button><button class="text-button" data-stop>'+copy.stop+'</button>');
@@ -444,7 +463,7 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
   mountFrame(s,{...card,when:card.answerShown?'flip':'next'});s.querySelector('[data-reload]').onclick=reload;s.querySelector('[data-stop]').onclick=stopStudy;
   const play=s.querySelector('[data-replay]');if(play)play.onclick=()=>playCardAudio(card);
   s.querySelector('[data-fit]').onclick=event=>{fit=!fit;event.currentTarget.textContent=fit?copy.fit:copy.original;event.currentTarget.setAttribute('aria-pressed',
-   String(fit));currentFrame.contentWindow.postMessage({type:'tome-anki-fit',nonce:currentFrame.dataset.nonce,fit},'*');};
+   String(fit));currentFrame.contentWindow.postMessage({type:'megulit-anki-fit',nonce:currentFrame.dataset.nonce,fit},'*');};
   const controls=s.querySelector('[data-controls]');controls.replaceChildren();requestAnimationFrame(placeBlocks);
   if(!card.answerShown){const button=document.createElement('button');button.className='hud-primary';button.innerHTML='<strong>'+esc(text.showAnswer)+'</strong><kbd>'+esc(hc.space)+'</kbd>';button.onclick=async()=>{button.disabled=true;
    try{drawCard(await api('anki_show_answer',{cardId:card.cardId}));}catch(error){button.disabled=false;failed(error);}};controls.append(button);}
@@ -460,24 +479,39 @@ export async function renderAnkiReview({target,api,text,esc,isCurrent,toast,quie
   stopReplay();currentCard=null;currentFrame=null;leaveHud();
   if(landing.parentElement!==target)target.replaceChildren(landing);
   landing.classList.remove('anki-loading');landing.removeAttribute('aria-busy');
-  if(!status.connected){landing.innerHTML='<h2>'+text.ankiOffline+'</h2><p class="muted">'+esc(reason(status.reason))+'</p><p class="muted u-status" data-state="off">AnkiConnect'+(status.url?' · '+esc(status.url):'')+'</p><div class="review-controls"><button class="primary" data-launch>'+copy.launch+'</button><button class="secondary" data-connect>'+text.reconnect+'</button></div>'+(INST?'<p class="anki-install-ask"><button type="button" class="text-button" data-install-ask>'+esc(inst().ask)+'</button></p>':'');
-   target.querySelector('[data-install-ask]')?.addEventListener('click',showInstall);/* Reconnect repairs the connection (user): closes programs holding AnkiConnect's port, cold-starts Anki, then reloads */
-   target.querySelector('[data-connect]').onclick=async event=>{const button=event.currentTarget;target.querySelectorAll('.review-controls button').forEach(b=>b.disabled=true);
+  if(!status.connected){const rc=RECONNECT[locale]||RECONNECT.zh;
+   landing.innerHTML='<h2>'+text.ankiOffline+'</h2><p class="muted" data-anki-reason>'+esc(reason(status.reason))+'</p><p class="muted u-status" data-state="off">AnkiConnect'+(status.url?' · '+esc(status.url):'')+'</p><div class="review-controls"><button class="primary" data-reconnect>'+esc(rc.button)+'</button>'+(status.canReveal?'<button class="secondary" data-reveal-anki>'+esc(copy.openAnki)+'</button>':'')+(status.reason==='ANKI_PORT_TAKEN'?'<button class="secondary" data-connect>'+esc(rc.fixPort)+'</button>':'')+'</div>'+(INST?'<p class="anki-install-ask"><button type="button" class="text-button" data-install-ask>'+esc(status.macHost?'AnkiConnect':inst().ask)+'</button></p>':'');
+   target.querySelector('[data-reveal-anki]')?.addEventListener('click',event=>openAnki('overview','',event.currentTarget));
+   target.querySelector('[data-install-ask]')?.addEventListener('click',showInstall);
+   /* 重新连接 (owner, 2026-11-28): starts Anki in the background when it is not running (hidden, or minimized without taking
+      the foreground), waits about 10 s for AnkiConnect, then loads the review here; on failure only this block says why */
+   target.querySelector('[data-reconnect]').onclick=async event=>{const button=event.currentTarget;target.querySelectorAll('.review-controls button').forEach(b=>b.disabled=true);
+    button.setAttribute('aria-busy','true');button.innerHTML='<span class="spinner" aria-hidden="true"></span> '+esc(rc.busy);
+    let code='';try{await api('anki_reconnect');}catch(error){code=String(error?.message||error||'ANKI_RECONNECT_TIMEOUT').replace(/^Error:\s*/,'');}
+    if(!isCurrent())return;
+    if(!code){renderAnkiReview({target,api,text,esc,isCurrent,toast,cover,windowAction});return;}
+    // Reconnecting can have started Anki since this offline panel was rendered.
+    if(code==='ANKI_RECONNECT_TIMEOUT'){
+     try{status=await api('anki_status');}catch{}
+     if(!isCurrent())return;
+    }
+    if(!status.connected)status={...status,reason:code};
+    drawDecks();};
+   /* the port fix (only offered when another program holds AnkiConnect's port) closes that program and cold-starts Anki */
+   const fix=target.querySelector('[data-connect]');if(fix)fix.onclick=async event=>{const button=event.currentTarget;target.querySelectorAll('.review-controls button').forEach(b=>b.disabled=true);
     button.setAttribute('aria-busy','true');button.textContent=copy.repairing;try{await api('anki_repair');}catch(error){failed(error);if(String(error?.message||error)==='ANKI_EXECUTABLE_MISSING'&&INST)return;}if(isCurrent())renderAnkiReview({
-    target,api,text,esc,isCurrent,toast,cover,windowAction});};
-   target.querySelector('[data-launch]').onclick=async event=>{const button=event.currentTarget;button.disabled=true;button.setAttribute('aria-busy','true');button.textContent=copy.launching;
-    try{await api('anki_launch',{reason:status.reason});}catch(error){failed(error);if(String(error?.message||error)==='ANKI_EXECUTABLE_MISSING'&&INST)return;}status=await api('anki_status').catch(()=>status);
-    if(isCurrent())drawDecks();};return;}
+    target,api,text,esc,isCurrent,toast,cover,windowAction});};return;}
   landing.innerHTML='<div class="eyebrow">'+text.ankiConnected+'</div><h2>'+text.ankiReview+'</h2><p class="muted">'+text.ankiStartHint+'</p><div class="review-controls"><select data-deck aria-label="'+text.chooseDeck+'">'+status.decks.map(deck=>'<option'+(deck===status.defaultDeck?' selected':'')+'>'+esc(deck)+'</option>').join('')+'</select><button class="primary" data-start>'+text.startAnki+'</button></div><button class="text-button" data-current>'+text.ankiRefresh+'</button><div class="review-controls anki-tools"><button class="text-button" data-limits>'+copy.settings+'</button><button class="text-button" data-open="addons">'+copy.addons+'</button><button class="text-button" data-open="overview">'+copy.openAnki+'</button><button class="text-button" data-hide-anki>'+copy.hideAnki+'</button></div>';
   const sync=document.createElement('button');sync.className='secondary';sync.textContent=document.documentElement.lang.startsWith('ja')?'単語と復習履歴を同期':document.documentElement.lang.startsWith('en')?'Sync vocabulary and review history':'同步单词与复习记录';
-   sync.onclick=async()=>{sync.disabled=true;try{const result=await api('anki_sync');toast(`${sync.textContent} · +${result.imported} / ${result.reviews}`);window.dispatchEvent(new Event('tome-word-status-changed'));
+   sync.onclick=async()=>{sync.disabled=true;try{const result=await api('anki_sync');toast(`${sync.textContent} · +${result.imported} / ${result.reviews}`);window.dispatchEvent(new Event('megulit-word-status-changed'));
    }catch(error){failed(error);}finally{sync.disabled=false;}};target.querySelector('.review-controls').append(sync);
   target.querySelector('[data-start]').onclick=async event=>{event.currentTarget.disabled=true;try{drawCard(await api('anki_start',{deck:target.querySelector('[data-deck]').value}));
    }catch(error){failed(error);drawDecks();}};target.querySelector('[data-current]').onclick=reload;
   const selected=()=>target.querySelector('[data-deck]').value;target.querySelector('[data-limits]').onclick=()=>drawLimits(selected(),drawDecks);target.querySelectorAll('[data-open]').forEach(button=>button.onclick=()=>openAnki(button.dataset.open,
    selected(),button));
   // E215.12 (user): hide an Anki that was started normally, keeping AnkiConnect running.
-  target.querySelector('[data-hide-anki]').onclick=async event=>{const button=event.currentTarget;button.disabled=true;try{const r=await api('anki_hide');toast(r?.hidden?copy.hidden:copy.hideNone);
+  const hideButton=target.querySelector('[data-hide-anki]');hideButton.hidden=!!status.macHost;
+  hideButton.onclick=async event=>{const button=event.currentTarget;button.disabled=true;try{const r=await api('anki_hide');toast(r?.hidden?copy.hidden:copy.hideNone);
    }catch(error){failed(error);}finally{button.disabled=false;}};
   enhanceSelects(target);
  }

@@ -73,6 +73,81 @@ test('a notice screen of three paragraphs is one line, top to bottom (live: thre
   const ids=r.show(screen,{at:2000});r.show(screen,{ids,at:2400});r.run(5000);
   assert.deepEqual(r.lines(),['本作品に登場するキャラクターは全て18歳以上です。'+String.fromCharCode(10)+'本作品はフィクションです。登場する人物名は全て架空のものです。']);
  }finally{r.done();}});
+function openingNoticeFixture(){
+ const {profileFor}=require('../core/profiles/index.cjs');
+ const confirmation='この作品はフィクションです。\n実在の人物や団体などとは一切関係ありません。\n遊ぶ際には十分ご注意ください。';
+ const anchors=['団体などとは一切','可能性のある描写'];
+ const edition={engine:'renpy',exe:'inlovedx.exe',exeSha256:'e1c7d09afcada193579ac21b5e3c3ab9eb710576ebc835358add821ddde3a139'};
+ const seed=profileFor(edition);
+ const profile=seed.gameKey==='inkya-lovecome'?seed:profileFor({...edition,official:{page:{ocrNotice:{anchors,text:confirmation}}}});
+ const notice=profile.page.ocrNotice?.text||confirmation;
+ const groups=[
+  ['主意》',846,21,89,32],
+  ['実在の丿、や団体などとは一切関イ',265,110,566,33],
+  ['ー場人物(る以下の描写カヾ含まれています。',263,243,754,34],
+  ['◆その他元にる可能性のある描写',268,489,642,55],
+ ].map(([text,x,y,w,h])=>({text,rows:[{text,x,y,w,h}]}));
+ const screen={sw:1739,sh:978,others:0,groups};
+ return {profile,notice,screen,hasSeed:seed.gameKey==='inkya-lovecome'};
+}
+test('the four-group Ren’Py warning yields the confirmed notice and clears when its image leaves',()=>{
+ const {profile,notice,screen,hasSeed}=openingNoticeFixture(),{groups}=screen;
+ const r=rig();try{
+  r.h.setProfile(profile);
+  const partial={...screen,groups:[...groups.slice(0,3),{...groups[3],text:'ゲームに戻りますか？'}]};
+  const miss=r.show(partial,{at:2000});r.run(3000);assert.deepEqual(r.lines(),[],'one anchor is insufficient');
+  r.hide(miss,3100);
+  r.h.artScanCount(4);
+  const ids=r.show(screen,{at:4000});r.run(5000);
+  assert.deepEqual(r.lines(),[notice],'the reader gets the confirmed Japanese, including text OCR missed');
+  assert.match(notice,/^この作品はフィクションです。/);
+  assert.match(notice,/遊ぶ際には十分ご注意ください。$/);
+  if(hasSeed)assert.match(notice,/◆暴力描写[\s\S]*◆差別描写[\s\S]*◆性的描写[\s\S]*◆その他/u);
+  r.run(12000);assert.equal(r.h.state.hookSource,notice,'four OCR groups still on the image do not clear the notice');
+  r.hide(ids,12500);
+  assert.equal(r.h.state.hookSource,'','leaving the image clears the notice');
+ }finally{r.done();clearInterval(r.h.timer);}
+});
+test('the first visible opening-notice fragment can arrive before the other groups',()=>{
+ const {profile,notice,screen}=openingNoticeFixture();
+ const r=rig();try{
+  r.h.setProfile(profile);
+  r.h.artScanCount(1);
+  r.show({...screen,groups:[screen.groups[1]]},{at:2000});
+  r.run(2800);
+  r.h.artScanCount(4);
+  r.show({...screen,groups:screen.groups.filter((_,i)=>i!==1)},{at:2800});
+  r.run(3800);
+  assert.deepEqual(r.lines(),[notice]);
+ }finally{r.done();clearInterval(r.h.timer);}
+});
+test('an opening-notice match does not clear already located choices',()=>{
+ const {profile,screen}=openingNoticeFixture();
+ const r=rig();try{
+  r.h.setProfile(profile);
+  r.h.choice=r.h.newChoiceCapture();
+  const options=['ゲームを続ける','タイトルへ戻る'];
+  r.h.choiceOptions=options;
+  r.h.choiceBoxes({type:'hookChoiceBoxes',sw:screen.sw,sh:screen.sh,items:options.map((text,i)=>({text,x0:650,x1:950,y0:700+i*70,y1:750+i*70}))});
+  assert.deepEqual(r.h.state.hookChoices.items.map(item=>item.text),options);
+  r.h.artScanCount(4);
+  r.show(screen,{at:2000});
+  r.run(2800);
+  assert.deepEqual(r.lines(),[]);
+  assert.deepEqual(r.h.state.hookChoices.items.map(item=>item.text),options);
+ }finally{r.done();clearInterval(r.h.timer);}
+});
+test('a confirmed opening notice stays in the reader while the dialogue box is hidden',()=>{
+ const {profile,notice,screen}=openingNoticeFixture();
+ const r=rig();try{
+  r.h.setProfile(profile);
+  r.h.dialogState(false);
+  r.h.artScanCount(4);
+  r.show(screen,{at:2000});
+  r.run(2800);
+  assert.deepEqual(r.lines(),[notice]);
+ }finally{r.done();clearInterval(r.h.timer);}
+});
 test('ファタモルガーナの館 live: a card read once before it faded is a line; a once read without kana or too short is not; a logo with OCR radicals never; a flow page shows OCR lines as they are',()=>{
  const r=rig();try{
   r.h.flowPage=true;
@@ -100,21 +175,19 @@ test('wiring: the scan runs without artText (5 s quiet), artText only decides th
  assert.match(g,/if\(message\.type==='artText'\)\{if\(this\.preferences\?\.artText===true&&message\.once!==true\)this\.onEvent\(message\);this\.hooks\.ocrLine\(message\);return;\}/);
  assert.match(g,/const art=this\.preferences\?\.artText===true,read=this\.preferences\?\.ocrReadLines!==false;const s=this\.state\.bound===true&&\(art\|\|read\)\?this\.hooks\.artScanState\(undefined,art\?2000:5000\)/);
  const p=fs.readFileSync(path.join(__dirname,'..','native','PageLocator.cs'),'utf8');
- assert.match(p,/else if \(x\.Seen == 1 && !x\.Foreign\) ScanEmit\(x, w, h, true, true\);/,'a group read once and gone goes out once');
- assert.match(p,/ScanDialogSeen = dialog != null && Find\(rows, dialog\) != null;/);
- assert.match(p,/dialogSeen = ScanDialogSeen, others = ScanOthers, once = once, at =/);
- assert.match(p,/Priority = ThreadPriority\.BelowNormal/,'the scan stays a low-priority thread');
- assert.match(g,/if\(!art\)s\.slow=true;/,'read lines only: the slow rate');assert.match(p,/Thread\.Sleep\(busy \? 400 : ScanSlow \? 1500 : 700\)/);
- assert.match(p,/forced = last != null && !Changed\(last, thumb\) && !pending;\s*if \(forced && !darkRecheck\) continue;/,'OCR only when the picture changed');
- assert.match(p,/bool darkRecheck = Dark\(thumb\) && \(DateTime\.UtcNow - lastOcr\)\.TotalMilliseconds >= \(darkMisses < 3 \? 4000 : 20000\);/,'or, on a dark picture, every 4 s (faint grey text on black), every 20 s after three empty reads');
- assert.match(p,/if \(forced\) darkMisses = groups\.Count \+ foreignGroups\.Count == 0 \? Math\.Min\(darkMisses \+ 1, 3\) : 0;/);assert.match(p,/if \(seen0 != null && Differ\(seen0, thumb\) >= 0\.3\) darkMisses = 0;/,'a fade-in lifts the cap');});
-test('the periodic scan never uses PrintWindow; ocrReadLines can be turned off (game-style keeps it, default on)',()=>{
+ assert.match(p,/dialogSeen = dialog != null && Find\(rows, dialog\) != null;/);
+ assert.match(p,/dialogSeen = ScanDialogSeen, others = ScanOthers/);
+});
+test('the page event scan uses scheduled window capture and respects the ocrReadLines setting',()=>{
  const p=fs.readFileSync(path.join(__dirname,'..','native','PageLocator.cs'),'utf8'),c=fs.readFileSync(path.join(__dirname,'..','native','GameCapture.cs'),'utf8');
- const run=p.slice(p.indexOf(' void ScanRun()'),p.indexOf(' static List<List<Row>> SplitForeign('));
+ const run=p.slice(p.indexOf(' public void Scan(IntPtr target, bool on, string dialog, string speaker, bool band, bool foreign, bool slow)'),p.indexOf(' static List<List<Row>> SplitForeign('));
  assert.ok(run.length>500,'ScanRun found');
- assert.match(run,/GameCapture\.BltOnly\(target, image\)/,'the scan reads with BitBlt only');
- const code=run.replace(/"[^"]*"/g,'""').replace(/\/\*[\s\S]*?\*\//g,'');
- assert.doesNotMatch(code,/GameCapture\.(Into|Picture|Part)\(|PrintWindow/,'no capture that can fall back to PrintWindow');
+ const scheduled=run.match(/CaptureSchedule\.For\(target\)\.Run\([^,]+,\s*delegate\{([\s\S]*?)\},current:/);
+ assert.ok(scheduled,'page scan runs in the target window capture scheduler');
+ const ocr=scheduled[1].indexOf('rows = Read(image, w, h)');
+ assert.ok(ocr>=0,'OCR runs inside the scheduled callback');
+ assert.match(scheduled[1].slice(0,ocr),/if\(!EvidenceCapture\.Read\(target,image\)\)return false;/,'a failed scheduled window capture stops the scan before OCR');
+ assert.doesNotMatch(run,/GameCapture\.(?:Into|Picture|Part|BltOnly|ScreenInto)\(|PrintWindow\(/,'the scan does not call a capture backend outside the scheduler');
  const blt=c.slice(c.indexOf(' public static bool BltOnly('),c.indexOf(' public static bool Into(IntPtr hwnd,Bitmap image,uint printFlags,bool screenFallback)'));
  assert.ok(blt.length>100,'BltOnly found');assert.doesNotMatch(blt.replace(/\/\/[^\n]*/g,''),/PrintWindow|ScreenInto/,'BltOnly never prints');
  const gs=require('../core/game-style.js');
@@ -125,8 +198,8 @@ test('the periodic scan never uses PrintWindow; ocrReadLines can be turned off (
 });
 test('MeguLit menu over a corner of the game: its own windows are painted out before the scan reads (only the quote is read)',()=>{
  const p=fs.readFileSync(path.join(__dirname,'..','native','PageLocator.cs'),'utf8'),o=fs.readFileSync(path.join(__dirname,'..','native','OwnCover.cs'),'utf8'),g=fs.readFileSync(path.join(__dirname,'..','native','GalWindowBridge.cs'),'utf8');
- const run=p.slice(p.indexOf(' void ScanRun()'),p.indexOf(' static List<List<Row>> SplitForeign('));
- assert.ok(run.indexOf('OwnCover.Paint(image, OwnCover.Parts(target, w, h, OwnPids));')>0&&run.indexOf('OwnCover.Paint(')<run.indexOf('thumb = Thumb(image);'),'painted before the picture is compared or read');
+ const run=p.slice(p.indexOf(' public void Scan(IntPtr target, bool on, string dialog, string speaker, bool band, bool foreign, bool slow)'),p.indexOf(' static List<List<Row>> SplitForeign('));
+ assert.ok(run.indexOf('OwnCover.Paint(image, OwnCover.Parts(target, w, h, OwnPids));')>0&&run.indexOf('OwnCover.Paint(')<run.indexOf('rows = Read(image, w, h)'),'painted before the picture is compared or read');
  assert.match(g,/locator\.OwnPids\s*=\s*new uint\[\]\{\(uint\)OverlayPid,\(uint\)(?:System\.Diagnostics\.)?Process\.GetCurrentProcess\(\)\.Id\};\s*PageLocate\s*=\s*locator;/,'the published locator masks MeguLit and the bridge itself');
  assert.match(o,/if \(win == root\) return false;/,'only windows above the game');assert.match(o,/GetWindowRgn\(win, rgn\)/,'the window region: what the reader really paints');
  for(const f of ['native/Build-GalWindowBridge.ps1','native/native-builds.json','tools/build-reader-bridge.ps1'])assert.match(fs.readFileSync(path.join(__dirname,'..',f),'utf8'),/OwnCover\.cs/,f);

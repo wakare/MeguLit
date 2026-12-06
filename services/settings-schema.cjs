@@ -28,10 +28,15 @@ choice('translation','deeplTier','DeepL 账户','DeepL account','DeepL アカウ
 choice('translation','reviewEngine','社区评价翻译','Community review translation','コミュニティレビューの翻訳',[option('machine','免费机翻（Google，支持多种语言）','Free machine translation (Google, many languages)',
  '無料機械翻訳（Google・多言語）'),option('follow','跟随翻译引擎（API / 云端大模型）','Follow translation engine (API / cloud model)','翻訳エンジンに合わせる（API・クラウドモデル）'),option('local','本地大模型',
  'Local model','ローカルモデル')]);
+/* 2026-11-29 the window MeguLit's own llama-server starts with (core/local-llm.cjs): automatic from the free memory (core/hardware-advisor.cjs) */
+choice('translation','localContext','本地模型窗口','Local model window','ローカルモデルの窓',[option('auto','自动（按剩余显存和内存）','Automatic (from free video memory and memory)','自動（空きビデオメモリとメモリから）'),option('4096','4096'),option('8192','8192'),option('16384','16384')]);
 choice('translation','learnerLanguage','学习者语言','Learner language','学習者の言語',[option('zh','中文','Chinese','中国語'),option('en','英语','English','英語')]);
 bool('translation','contextEnabled','上下文翻译','Context translation','文脈を使って翻訳');bool('translation','scriptColdRun','后台准备加密剧本','Prepare encrypted scripts in the background',
  '暗号化シナリオをバックグラウンドで準備');bool('translation','scriptTranslation','零延迟翻译（汉化脚本）','Zero-latency translation (translation script)','ゼロ遅延翻訳（翻訳スクリプト）');num('translation',
- 'contextLines','上下文句数','Context lines','文脈の文数',1,8);bool('translation','enabled','显示译文','Show translation','翻訳を表示');
+ 'contextLines','上下文句数','Context lines','文脈の文数',1,80);num('translation','contextTokens','上下文 token 上限','Context token budget','文脈のトークン上限',500,16000,1);num('translation','memoryTokens','游戏档案 token 上限（0 为不带）','Game profile token budget (0 sends none)','ゲームプロファイルのトークン上限（0 で送らない）',0,3000,1);
+/* 2026-11-29 the game profile completed by the user's own language model (core/game-memory-complete.cjs): off by default, it costs tokens */
+bool('translation','memoryComplete','用翻译模型完善游戏档案（另花 token）','Complete the game profile with the translation model (extra tokens)','翻訳モデルでゲームプロファイルを補完（追加のトークン）');
+field('translation','contextPrice','每百万输入 token 价格（选填，用于估算花费）','Price per million input tokens (optional, for the estimate)','入力 100 万トークンあたりの料金（任意・見積もり用）','number',{min:0,step:0.01});bool('translation','enabled','显示译文','Show translation','翻訳を表示');
 choice('dictionary','readingEngine','分词与读音引擎','Tokenizer and readings','分かち書き・読み方',[option('sudachi','SudachiDict Full'),option('unidic','UniDic')]);
 choice('dictionary','contextProvider','上下文解释来源（需自备 AI 的 API Key，推荐 DeepSeek）','Context explanations (your own AI API key; DeepSeek recommended)','文脈解説の取得先（AI の API キーが必要・DeepSeek 推奨）',
  [option('deepseek','DeepSeek（推荐，性价比高）','DeepSeek (recommended, great value)','DeepSeek（推奨・高コスパ）'),option('follow','跟随翻译引擎','Follow translation engine','翻訳エンジンに合わせる'),
@@ -113,8 +118,9 @@ for(const[panel,names]of Object.entries(panelNames)){
 }
 field('library','steamPath','Steam 安装目录','Steam folder','Steam フォルダ');field('library','folders','其他游戏目录（一行一个）','Other game folders (one per line)','ほかのゲームフォルダ（1行に1つ）',
  'multiline');
-bool('library','nsfw','显示成人向封面（NSFW，默认关）','Show adult covers (NSFW, off by default)','成人向けの表紙を表示（NSFW・既定はオフ）');
-choice('library','infoSource','作品和游戏社介绍的来源','Source of work and developer introductions','作品・ブランド紹介の取得元',[option('auto','自动（中文界面用萌娘百科，没有再用 VNDB；其他语言用 VNDB）','Automatic (Moegirlpedia in the Chinese UI, then VNDB; VNDB in other languages)','自動（中国語 UI は萌娘百科→VNDB、他の言語は VNDB）'),option('moegirl','萌娘百科优先（任何界面语言），没有再用 VNDB','Moegirlpedia first (any UI language), then VNDB','萌娘百科を優先（どの言語でも）、なければ VNDB'),option('vndb','只用 VNDB','VNDB only','VNDB のみ')]);
+bool('library','nsfw','显示成人向封面和成人向类型（NSFW，默认关）','Show adult covers and adult genres (NSFW, off by default)','成人向けの表紙とジャンルを表示（NSFW・既定はオフ）');
+bool('library','spoilerTags','类型和题材包含剧透的（默认关）','Include genres and themes that are spoilers (off by default)','ネタバレになるジャンル・題材も表示（既定はオフ）');
+choice('library','infoSource','作品和游戏社介绍的来源','Source of work and developer introductions','作品・ブランド紹介の取得元',[option('auto','自动（中文界面用 Bangumi 的中文简介，没有再用萌娘百科、VNDB；其他语言用 VNDB）','Automatic (Chinese introductions from Bangumi in the Chinese UI, then Moegirlpedia, then VNDB; VNDB in other languages)','自動（中国語 UI は Bangumi の中国語紹介→萌娘百科→VNDB、他の言語は VNDB）'),option('moegirl','萌娘百科优先（任何界面语言），没有再用 VNDB','Moegirlpedia first (any UI language), then VNDB','萌娘百科を優先（どの言語でも）、なければ VNDB'),option('bangumi','Bangumi 优先（任何界面语言），没有再用 VNDB','Bangumi first (any UI language), then VNDB','Bangumi を優先（どの言語でも）、なければ VNDB'),option('bangumi-only','只用 Bangumi','Bangumi only','Bangumi のみ'),option('vndb','只用 VNDB','VNDB only','VNDB のみ')]);
 bool('library','autoSeries','自动识别游戏系列','Automatically recognize game series','ゲームシリーズを自動認識');
 /* E370: anonymous adaptation records (hook stream, embed result, calibration) shared between users; off stops both directions */
 /* 2026-11-12 the game's good-looking scenes, captured quietly for the detail card's back (scene-shots.cjs) */
@@ -165,7 +171,7 @@ num('reader','history_line_height','对话记录行高','Dialogue history line s
 {const {fontOptions}=require('../core/game-style.js'),named={originalGothic:['游戏原字体（黑体）','Original game sans','ゲームのゴシック体'],originalMincho:['游戏原字体（明朝）','Original game serif',
  'ゲームの明朝体'],patch:['游戏译文字体 font.ttf','Game translation font','ゲームの翻訳フォント'],round:['圆体','Rounded','丸ゴシック'],gothic:['黑体','Sans','ゴシック'],mincho:['明朝','Serif','明朝'],
  inherit:['跟随正文','Follow main text','本文に合わせる'],
- notoSansJP:['Noto Sans JP（自带）','Noto Sans JP (bundled)','Noto Sans JP（同梱）'],notoSerifJP:['Noto Serif JP（自带）','Noto Serif JP (bundled)','Noto Serif JP（同梱）']};
+ notoSansJP:['Noto Sans JP（自带）','Noto Sans JP (bundled)','Noto Sans JP（同梱）'],notoSansSC:['Noto Sans SC（自带）','Noto Sans SC (bundled)','Noto Sans SC（同梱）'],notoSerifJP:['Noto Serif JP（自带）','Noto Serif JP (bundled)','Noto Serif JP（同梱）']};
  const options=key=>fontOptions[key].map(([id,family])=>named[id]?option(id,...named[id]):option(id,family));
  for(const key of ['japaneseFont','chineseFont','rubyFont'])fields.find(f=>f.scope==='text'&&f.key===key).options=options(key);
  choice('text','englishFont','英文字体','English font','英語フォント',options('englishFont'));

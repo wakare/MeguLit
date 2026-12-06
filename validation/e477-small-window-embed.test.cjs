@@ -43,7 +43,7 @@ for(const file of ['web/reader/modules/game-style.js','core/game-style.js']){
 test('gal.js scales with gameScaleFor, not a dialog-frozen viewport width',()=>{
  const gal=read('web/reader/modules/gal.js');
  assert.match(gal,/gameScale = appearance\.gameScaleFor\(/);
- assert.doesNotMatch(gal,/if \(!document\.querySelector\('\.tomoyo-cn-dialog\[open\]'\)\) gameScale/);
+ assert.doesNotMatch(gal,/if \(!document\.querySelector\('\.megulit-cn-dialog\[open\]'\)\) gameScale/);
 });
 
 function host(){const sent=[],conf=[];return {sent,conf,preferences:{hookHide:true,hookProfile:'embed',autoGameStyle:false,hookFast:false},state:{gameProcessId:7,gameStarted:'t',bound:true},
@@ -51,7 +51,7 @@ function host(){const sent=[],conf=[];return {sent,conf,preferences:{hookHide:tr
 
 test('failed screen checks still promote an embeddable stream after two lines',()=>{
  const h=host(),c=new HookControl(h,()=>0);c.start('embed');assert.equal(h.hooks.preflight,true);
- for(const seq of [1,2]){c.source('「こんにちは、世界」');assert.equal(c.seq,seq);c.visual({sequence:seq,stage:'baseline',valid:false,error:'capture failed'});}
+ for(const seq of [1,2]){c.source('「こんにちは、世界」',seq);assert.equal(c.seq,seq);c.visual({sequence:seq,stage:'baseline',valid:false,error:'capture failed'});}
  assert.equal(h.hooks.preflight,false);assert.equal(c.stage,'switching');assert.equal(h.sent.at(-1).hookCheckState,'switching');
 });
 

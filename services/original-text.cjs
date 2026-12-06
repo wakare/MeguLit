@@ -5,6 +5,7 @@
 // Rance01 光をもとめて, AIN v6). Each line of the message table (MSG0) has a stable index that the
 // script code refers to, so a patched build that keeps the table layout maps line i to original line i.
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib'),crypto=require('node:crypto');
+const verifiedPairs=require('./verified-script-pairs.cjs');
 const SCHEMA=1,KANA=/[ぁ-ゖァ-ヺ]/g,HAN=/[一-鿿]/g;
 const sha256=file=>{const hash=crypto.createHash('sha256'),fd=fs.openSync(file,'r'),buf=Buffer.alloc(1<<20);try{let n;while((n=fs.readSync(fd,buf,0,buf.length,null))>0)hash.update(buf.subarray(0,n));}finally{fs.closeSync(fd);}return hash.digest('hex');};
 const norm=s=>String(s||'').replace(/[\s　]+/g,'');
@@ -105,12 +106,59 @@ function readAin(file,expect){
  return {...value,lines:value.lines.slice(),structure:{...value.structure}};
 }
 // ---- Paths and state --------------------------------------------------------------------------
-const stateFile=root=>path.join(root,'data/config/original-text.json');
-const indexDir=(root,id)=>path.join(root,'data/original-text',crypto.createHash('sha256').update(String(id)).digest('hex').slice(0,16));
-function readState(root){try{return JSON.parse(fs.readFileSync(stateFile(root),'utf8'))||{};}catch{return {};}}
-function writeState(root,id,patch){const all=readState(root);all[id]={...all[id],...patch,updatedAt:Date.now()};fs.mkdirSync(path.dirname(stateFile(root)),{recursive:true});fs.writeFileSync(stateFile(root)+'.tmp',JSON.stringify(all,null,1));fs.renameSync(stateFile(root)+'.tmp',stateFile(root));return all[id];}
-function writeIndex(root,id,name,value){const dir=indexDir(root,id);fs.mkdirSync(dir,{recursive:true});const file=path.join(dir,name);fs.writeFileSync(file+'.tmp',JSON.stringify(value));fs.renameSync(file+'.tmp',file);return file;}
+const installedStateFile=root=>path.join(root,'data/config/original-text.json');
+const componentCache=root=>path.join(root,'cache','adapt-original-text',module.adaptDigest);
+const stateFile=root=>module.adaptDigest?path.join(componentCache(root),'state.json'):installedStateFile(root);
+const indexDir=(root,id)=>path.join(module.adaptDigest?componentCache(root):path.join(root,'data/original-text'),crypto.createHash('sha256').update(String(id)).digest('hex').slice(0,16));
+function savedState(file){try{return JSON.parse(fs.readFileSync(file,'utf8'))||{};}catch{return {};}}
+/* A signed reader's cache keeps only what that reader derives from the game files. Imports, modes and patches stay with the
+   installed state, so a change made on the game page (an original or a patch cleared) is never brought back from the cache. */
+const DERIVED=['engine','runtime','status','error','detail','preparing','gameDir','alignment','patchAlignment'];
+const derivedOf=value=>Object.fromEntries(DERIVED.filter(key=>Object.hasOwn(value||{},key)).map(key=>[key,value[key]]));
+function readState(root){
+ const all=savedState(installedStateFile(root));
+ if(module.adaptDigest)for(const [id,cached] of Object.entries(savedState(stateFile(root))))all[id]={...all[id],...derivedOf(cached)};
+ return all;
+}
+function writeState(root,id,patch){
+ const file=stateFile(root),all=savedState(file);
+ if(module.adaptDigest){
+  const derived=derivedOf(patch);
+  if(Object.keys(derived).length){all[id]={...derivedOf(all[id]),...derived,updatedAt:Date.now()};atomicJson(file,all);}
+  return {...readState(root)[id],...patch};
+ }
+ all[id]={...all[id],...patch,updatedAt:Date.now()};atomicJson(file,all);
+ return all[id];
+}
+function atomicJson(file,value,space=1){
+ fs.mkdirSync(path.dirname(file),{recursive:true});const temp=file+'.'+crypto.randomUUID()+'.tmp';
+ try{fs.writeFileSync(temp,JSON.stringify(value,null,space));fs.renameSync(temp,file);}finally{fs.rmSync(temp,{force:true});}
+}
+function writeIndex(root,id,name,value){const file=path.join(indexDir(root,id),name);atomicJson(file,value,0);return file;}
 function readIndex(file){const value=JSON.parse(fs.readFileSync(file,'utf8'));if(value.schema!==SCHEMA)throw Error('ORIGINAL_INDEX_SCHEMA');return value;}
+const pairCacheFile=(root,id)=>path.join(indexDir(root,id),'verified-pairs.sqlite');
+function rememberPairs(root,id,engine,japanese,chinese,roles,sections){
+ verifiedPairs.remember(pairCacheFile(root,id),engine,japanese,chinese,roles,sections);
+}
+// Migrate a verified installed pairing while both indexes still identify its
+// two tracks. Orphan indexes (including old Siglus speaker columns) prove no pair.
+function rememberPreviousPair(root,id,state){
+ if(!state?.runtime||fs.existsSync(pairCacheFile(root,id)))return;
+ const rt=state.runtime,patch=state.patch;
+ if(state.status==='ready'&&state.mode==='original'&&state.alignment?.reliable&&state.alignment.pairing?.ok&&state.original?.index){
+  const ja=readIndex(state.original.index),zh=readIndex(rt.index);
+  if(ja.role==='original'&&ja.source?.sha256===state.original.sha256&&zh.role==='runtime'&&zh.source?.sha256===rt.sha256&&ja.engine===rt.engine&&zh.engine===rt.engine)
+   rememberPairs(root,id,rt.engine,ja.lines,zh.lines,zh.roles);
+ }else if(state.patchStatus==='ready'&&state.patchAlignment?.reliable&&state.patchAlignment.pairing?.ok&&/^[0-9a-f]{64}$/.test(patch?.runtimeSha)&&
+          (patch.version===PATCH_VERSION||rt.engine!=='siglus'&&[3,4].includes(patch.version))){
+  if(patch.runtimeSha===rt.sha256&&patch.reader&&rt.reader&&patch.reader!==rt.reader)return;
+  const file=patch.runtimeSha===rt.sha256?rt.index:path.join(indexDir(root,id),'runtime-'+patch.runtimeSha.slice(0,16)+'.json');
+  const ja=readIndex(file),zh=readIndex(patch.index);
+  if(ja.role==='runtime'&&zh.role==='patch'&&ja.source?.sha256===patch.runtimeSha&&zh.source?.sha256===patch.sha256&&
+     ja.engine===rt.engine&&zh.engine===rt.engine&&ja.structure?.functionHash===zh.structure?.functionHash)
+   rememberPairs(root,id,rt.engine,ja.lines,zh.lines,ja.roles);
+ }
+}
 /* E-S4 a folder can hold several .ain (a Chinese and a Japanese one, a System 3.9 AINI next to it): when the exe name picks none, the System4 ones are kept and the biggest wins */
 function isSystem4Ain(f){try{const h=Buffer.alloc(8),fd=fs.openSync(f,'r');try{fs.readSync(fd,h,0,8,0);}finally{fs.closeSync(fd);}const m=h.toString('latin1',0,4);return m==='AI2 '||m==='VERS'||!!plainAin(h);}catch{return false;}}
 function ainOf(dir,base){const files=fs.readdirSync(dir).filter(f=>/\.ain$/i.test(f)&&!/beifen|backup|\.bak/i.test(f));const preferred=files.find(f=>path.parse(f).name.toLowerCase()===String(base||'').toLowerCase());if(preferred)return path.join(dir,preferred);if(files.length===1)return path.join(dir,files[0]);
@@ -127,10 +175,75 @@ const scenes=require('./original-engines/scenes.cjs'),fillLines=require('./origi
    lines like ruby; undefined when no scene names any. Old indexes without it stay valid: no speaker from the script. */
 const whoOf=list=>list.some(x=>Array.isArray(x.who)&&x.who.length===x.lines.length&&x.who.some(Boolean))?list.flatMap(x=>Array.isArray(x.who)&&x.who.length===x.lines.length?x.who.map(n=>String(n||'').slice(0,24)):x.lines.map(()=>'')):undefined;
 const whoFits=ain=>Array.isArray(ain?.who)&&Array.isArray(ain.lines)&&ain.who.length===ain.lines.length;
+/* 2026-11-29 the colour a line is written in where the script says (KAG [font color=…], Artemis {"font", color=…}): '#rrggbb' or null,
+   parallel to lines like who; undefined when no scene gives any. Old indexes without it: no colour from the script. */
+const COLOR=/^#[0-9a-f]{6}$/;
+const colorsOf=list=>list.some(x=>Array.isArray(x.colors)&&x.colors.length===x.lines.length&&x.colors.some(c=>COLOR.test(c)))?list.flatMap(x=>Array.isArray(x.colors)&&x.colors.length===x.lines.length?x.colors.map(c=>COLOR.test(c)?c:null):x.lines.map(()=>null)):undefined;
+const colorsFit=ain=>Array.isArray(ain?.colors)&&Array.isArray(ain.lines)&&ain.colors.length===ain.lines.length;
+/* Artemis IET glossary words by line: the engine draws each as a separate piece of its row (native ArtemisIetPages). */
+function indexedGlossary(list){
+ const glossary={};let offset=0;
+ for(const scene of list){
+  for(const [i,words] of Object.entries(scene.glossary||{}))glossary[offset+Number(i)]=words;
+  offset+=scene.lines.length;
+ }
+ return Object.keys(glossary).length?{glossary}:{};
+}
+function indexedColorSpans(list){
+ if(!list.some(scene=>scene.colorSpans))return {};
+ const colorSpans={};let offset=0;
+ for(const scene of list){
+  for(const [i,spans] of Object.entries(scene.colorSpans||{}))colorSpans[offset+Number(i)]=spans;
+  offset+=scene.lines.length;
+ }
+ return Object.keys(colorSpans).length?{colorSpans}:{};
+}
+// An exact Japanese line can restore markup a printer has already consumed. If the
+// script repeats the same words, require the same colours at every occurrence.
+function sourceColorLookup(index){
+ if(!index.colorSpans)return {};
+ const {spansForLine}=require('../core/source-color-spans.cjs');
+ const key=text=>text.replace(/\s/g,'');
+ const candidates=new Map(),bySpeaker=new Map();
+ for(const [i,spans] of Object.entries(index.colorSpans)){
+  const text=index.lines[i];
+  candidates.set(key(text),{text,spans});
+ }
+ for(const [i,text] of index.lines.entries()){
+  const k=key(text),candidate=candidates.get(k),spans=index.colorSpans[i]||[];
+  if(candidate&&JSON.stringify(spansForLine(candidate,text))!==JSON.stringify(spans))candidates.delete(k);
+  if(index.engine==='utage'&&index.who?.[i]){
+   const speakerKey=index.who[i]+'\n'+k;
+   if(!bySpeaker.has(speakerKey))bySpeaker.set(speakerKey,{text,spans});
+   else if(JSON.stringify(spansForLine(bySpeaker.get(speakerKey),text))!==JSON.stringify(spans))bySpeaker.set(speakerKey,null);
+  }
+ }
+ return {colorSpansFor:(text,speaker)=>spansForLine(speaker?bySpeaker.get(speaker+'\n'+key(text)):candidates.get(key(text)),text)};
+}
 const {isGameExecutable:isSiaExecutable}=require('./original-engines/sia.cjs');
+/* The index's lines, sizes and structure are also inputs to patch matching and Seed identity.
+   Readers with a display projection store it alongside those original values. */
+const hasDisplayProjection=id=>scenes.ENGINES[id]?.displayProjection===true;
+const unchanged=text=>text;
+function displayNormalizer(index){
+ return Array.isArray(index.display)?scenes.ENGINES[index.engine]?.normalizeDisplayText||unchanged:unchanged;
+}
+const identityScene=scene=>scene.identityProjection?{...scene,...scene.identityProjection}:scene;
+function indexDisplay(scenes){
+ let offset=0;
+ return scenes.flatMap(scene=>{
+  const identity=scene.identityProjection;
+  const rows=scene.lines.map((text,i)=>{
+   const index=identity?scene.identityIndices[i]:i;
+   return {...scene.records?.[i],text,identityIndex:index<0?-1:offset+index};
+  });
+  offset+=identity?.lines.length??scene.lines.length;
+  return rows;
+ });
+}
 for(const id of Object.keys(scenes.ENGINES))ADAPTERS[id]={folder:true,scene:true,locate:dir=>scenes.readable(id,dir)?{engine:id,target:dir}:null,
- read:dir=>{const list=scenes.read(id,dir),lines=list.flatMap(x=>x.lines),ruby=list.some(x=>x.ruby)?list.flatMap(x=>x.ruby||x.lines.map(()=>null)):undefined,who=whoOf(list);const roles=list.some(scene=>scene.roles||scene.scope==='interface')?list.map(scene=>scene.roles||(scene.scope==='interface'?'i':'?').repeat(scene.lines.length)).join(''):undefined;
-  return {engine:id,version:0,codepage:'text',lines,ruby,...(who?{who}:{}),roles,sizes:list.map(x=>x.lines.length),structure:{messages:lines.length,functions:list.length,functionHash:crypto.createHash('sha256').update(list.map(x=>x.name+':'+x.lines.length).join('\n')).digest('hex').slice(0,16)}};},
+ read:dir=>{const parsed=scenes.read(id,dir),list=parsed.map(identityScene),lines=list.flatMap(x=>x.lines),ruby=list.some(x=>x.ruby)?list.flatMap(x=>x.ruby||x.lines.map(()=>null)):undefined,who=whoOf(list),colors=colorsOf(list);const roles=list.some(scene=>scene.roles||scene.scope==='interface')?list.map(scene=>scene.roles||(scene.scope==='interface'?'i':'?').repeat(scene.lines.length)).join(''):undefined;
+  return {engine:id,version:0,codepage:'text',lines,ruby,...indexedColorSpans(list),...indexedGlossary(list),...(who?{who}:{}),...(colors?{colors}:{}),roles,sizes:list.map(x=>x.lines.length),structure:{messages:lines.length,functions:list.length,functionHash:crypto.createHash('sha256').update(list.map(x=>x.name+':'+x.lines.length).join('\n')).digest('hex').slice(0,16)},...(hasDisplayProjection(id)?{display:indexDisplay(parsed)}:{})};},
  fingerprint:dir=>scenes.fingerprint(id,dir)};
 const runningDirOf=runtime=>ADAPTERS[runtime.engine||'system4']?.folder?runtime.file:path.dirname(runtime.file);
 // Switching to or from 1055.exe can change the reader without changing files in the folder.
@@ -147,9 +260,9 @@ function readSceneArchive(id,file){
  const byName=new Map();for(const s of entries)byName.set(s.name.toLowerCase(),s);
  const ordered=[...byName.values()].sort((a,b)=>a.name.localeCompare(b.name));
  const list=ordered.map(s=>{let parsed={lines:[],anchors:[]};try{parsed=s.parse?s.parse():eng.parse(s.read());}catch{}return fillLines.scene({name:s.name,...parsed,patched:false});});
- const lines=list.flatMap(x=>x.lines),ruby=list.some(x=>x.ruby)?list.flatMap(x=>x.ruby||x.lines.map(()=>null)):undefined,who=whoOf(list);
+ const lines=list.flatMap(x=>x.lines),ruby=list.some(x=>x.ruby)?list.flatMap(x=>x.ruby||x.lines.map(()=>null)):undefined,who=whoOf(list),colors=colorsOf(list);
  const roles=list.some(scene=>scene.roles||scene.scope==='interface')?list.map(scene=>scene.roles||(scene.scope==='interface'?'i':'?').repeat(scene.lines.length)).join(''):undefined;
- return {engine:id,version:0,codepage:'text',lines,ruby,...(who?{who}:{}),roles,sizes:list.map(x=>x.lines.length),sceneNames:list.map(x=>x.name.toLowerCase()),
+ return {engine:id,version:0,codepage:'text',lines,ruby,...(who?{who}:{}),...(colors?{colors}:{}),roles,sizes:list.map(x=>x.lines.length),sceneNames:list.map(x=>x.name.toLowerCase()),
   structure:{messages:lines.length,functions:list.length,functionHash:crypto.createHash('sha256').update(list.map(x=>x.name+':'+x.lines.length).join('\n')).digest('hex').slice(0,16)}};
 }
 function locateBackup(engine,target,base){
@@ -169,11 +282,12 @@ function gameRow(db,id){const row=db.prepare('SELECT * FROM games WHERE id=? AND
 // ---- Running build: what the installed (patched) game still contains ---------------------------
 function scanRunning(root,id,executable,opts={}){
  const dir=path.dirname(executable),loc=locate(dir,path.parse(executable).name,executable);if(!loc){const waiting=scenes.preparing(dir);return writeState(root,id,waiting?{status:'preparing',error:'SCRIPT_PREPARING',preparing:waiting,runtime:null,gameDir:dir}:(()=>{const why=scenes.unsupportedReason(dir);return why?{status:'unsupported',error:why.code,detail:why.detail,engine:why.engine,preparing:null,runtime:null,gameDir:dir}:{status:'unsupported',error:'NO_SUPPORTED_SCRIPT',detail:'',preparing:null,runtime:null,gameDir:dir};})());}const file=loc.target;
- const hash=fingerprint(loc),current=readState(root)[id];if(current?.runtime?.sha256===hash&&(current.runtime.reader||'')===READER&&runtimeMatchesExecutable(current.runtime,executable)&&current.runtime.index&&fs.existsSync(current.runtime.index))return current;
+ const hash=fingerprint(loc),current=readState(root)[id];if(current?.runtime?.sha256===hash&&(current.runtime.reader||'')===READER&&!projectedIndexStale(current)&&runtimeMatchesExecutable(current.runtime,executable)&&current.runtime.index&&fs.existsSync(current.runtime.index))return current;
+ try{rememberPreviousPair(root,id,current);}catch{}
  const ain=readScript(loc),japanese=ain.lines.filter(t=>prose(t)&&japaneseLine(t)).length,nonEmpty=ain.lines.filter(prose).length,zhOnly=chineseOnly(ain.lines);
  // An English (or other) original read by a scene engine is neither the Japanese game nor a Chinese build: nothing to do.
  if(ADAPTERS[loc.engine].scene&&!zhOnly){const chinese=ain.lines.filter(t=>prose(t)&&!japaneseLine(t)&&/[一-鿿]{2}/.test(t)).length,latin=ain.lines.filter(latinDialogue).length;if(!nonEmpty||(japanese<nonEmpty*.5||latin>=Math.max(100,japanese*2,chinese*2))&&chinese<nonEmpty*.3)return writeState(root,id,{status:'unsupported',error:'SCRIPT_NOT_JAPANESE',runtime:null,gameDir:dir});}
- const index=writeIndex(root,id,'runtime-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'runtime',engine:ain.engine,version:ain.version,codepage:ain.codepage,source:{file,sha256:hash},structure:ain.structure,lines:ain.lines,...(ain.roles?{roles:ain.roles}:{}),...(ain.ruby?{ruby:ain.ruby}:{}),...(whoFits(ain)?{who:ain.who}:{}),...(ain.sizes?{sizes:ain.sizes}:{})});
+ const index=writeIndex(root,id,'runtime-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'runtime',engine:ain.engine,version:ain.version,codepage:ain.codepage,source:{file,sha256:hash},structure:ain.structure,lines:ain.lines,...(ain.roles?{roles:ain.roles}:{}),...(ain.ruby?{ruby:ain.ruby}:{}),...(whoFits(ain)?{who:ain.who}:{}),...(colorsFit(ain)?{colors:ain.colors}:{}),...(ain.colorSpans?{colorSpans:ain.colorSpans}:{}),...(ain.glossary?{glossary:ain.glossary}:{}),...(ain.sizes?{sizes:ain.sizes}:{}),...(ain.display?{display:ain.display}:{})});
  const original=current?.original;const runtime={file,engine:loc.engine,sha256:hash,reader:READER,index,codepage:ain.codepage,version:ain.version,structure:ain.structure,lines:nonEmpty,japaneseLines:japanese};
  if(isSiaExecutable(executable))runtime.siaExecutable=true;
  // A changed game build invalidates the earlier alignment; the original index itself stays.
@@ -256,8 +370,9 @@ function importInto(root,id,state,dir,exeBase,auto){
   if(pc.verdict.lines){ain={...ain,lines:pc.verdict.lines,ruby:pc.verdict.ruby?.some(Boolean)?pc.verdict.ruby:undefined,structure:runtime.structure,sizes:runtime.sizes};alignment=align(runtime,ain);}
   alignment={...alignment,reliable:alignment.reliable&&pc.verdict.ok,pairing:pc.report};
   if(isFile&&!alignment.reliable)return state;
-  const index=writeIndex(root,id,'original-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'original',engine:ain.engine,version:ain.version,codepage:ain.codepage,source:{file,sha256:hash,dir:origDir},structure:ain.structure,lines:ain.lines,...(Array.isArray(ain.ruby)?{ruby:ain.ruby}:{}),...(whoFits(ain)?{who:ain.who}:{})});
+  const index=writeIndex(root,id,'original-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'original',engine:ain.engine,version:ain.version,codepage:ain.codepage,source:{file,sha256:hash,dir:origDir},structure:ain.structure,lines:ain.lines,...(Array.isArray(ain.ruby)?{ruby:ain.ruby}:{}),...(whoFits(ain)?{who:ain.who}:{}),...(colorsFit(ain)?{colors:ain.colors}:{}),...(ain.colorSpans?{colorSpans:ain.colorSpans}:{})});
   const exe=isFile?null:fs.readdirSync(origDir).find(f=>/\.exe$/i.test(f)&&path.parse(f).name.toLowerCase()===String(exeBase).toLowerCase());
+  if(alignment.reliable)rememberPairs(root,id,engineId,ain.lines,runtime.lines,runtime.roles);
   return writeState(root,id,{original:{dir:origDir,file,sha256:hash,index,codepage:ain.codepage,lines:ain.lines.length,executable:exe?path.join(origDir,exe):'',...(auto?{auto:true,backup:true}:{})},alignment,status:alignment.reliable?'ready':'unreliable',mode:readState(root)[id]?.mode||(alignment.reliable?'original':'off'),error:''});
  }
 }
@@ -329,7 +444,7 @@ function isEvb(file){
 function evbData(file){try{const fd=fs.openSync(file,'r');try{const b=Buffer.alloc(4);return fs.readSync(fd,b,0,4,0)===4&&b.toString('latin1')==='EVB\0';}finally{fs.closeSync(fd);}}catch{return false;}}
 // Everything a patch offers: loose files by lower-case name (read lazily), fonts, folders, packed programs.
 function collect(source,depth=3){
- const out={files:new Map(),fonts:[],dirs:[],sources:[]};
+ const out={files:new Map(),backups:[],fonts:[],dirs:[],sources:[]};
  const addEvb=file=>{let t;try{t=evb.list(file);}catch{return;}if(!t?.files.length)return;out.sources.push(file);
   for(const e of t.files){const key=e.name.toLowerCase();if(FONT.test(e.name)){if(e.original<64<<20)try{out.fonts.push(evb.read(file,e));}catch{}}else if(!out.files.has(key))out.files.set(key,{name:e.name,packed:file,read:()=>evb.read(file,e)});}};
  const walk=(dir,d)=>{let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}out.dirs.push(dir);
@@ -340,7 +455,9 @@ function collect(source,depth=3){
    // E449 a bare Enigma Virtual Box container next to the game (2030汉化组's 2030.xp, loaded by its own exe).
    if(evbData(full)){addEvb(full);continue;}
    if(FONT.test(e.name)){try{if(fs.statSync(full).size<64<<20)out.fonts.push(fs.readFileSync(full));}catch{}continue;}
-   const key=e.name.toLowerCase();if(!out.files.has(key))out.files.set(key,{name:e.name,path:full,read:()=>fs.readFileSync(full)});}};
+   const entry={name:e.name,path:full,read:()=>fs.readFileSync(full)};
+   if(/\.\w+\.bak$/i.test(e.name)){out.backups.push({...entry,name:e.name.slice(0,-4),backup:true});continue;}
+   const key=e.name.toLowerCase();if(!out.files.has(key))out.files.set(key,entry);}};
  const st=fs.statSync(source,{throwIfNoEntry:false});
  /* 2026-11-14 a picked program stands for its whole folder, subfolders included: a patched copy keeps its scripts in
     scene\ or data\ beside the launcher, which a top-level-only walk never saw (PATCH_SCRIPT_NOT_FOUND). */
@@ -357,16 +474,17 @@ function buildPatch(runningState,source){
  const engine=runningState.runtime.engine||'system4',runningFile=runningState.runtime.file,runningDir=runningDirOf(runningState.runtime);
  const found=collect(source);let script,patched=0,translated=null,sections=null,patchFiles=[];
  if(engine==='system4'){
-  const want=path.basename(runningFile).toLowerCase(),files=[...found.files.values()].filter(f=>/\.ain$/i.test(f.name)&&!(f.path&&sameDir(path.dirname(f.path),runningDir)));
+  const want=path.basename(runningFile).toLowerCase(),files=[...found.files.values(),...found.backups].filter(f=>/\.ain$/i.test(f.name)&&(f.backup||!(f.path&&sameDir(path.dirname(f.path),runningDir))));
   const file=files.find(f=>f.name.toLowerCase()===want)||(files.length===1?files[0]:null);
   if(!file)throw Error('PATCH_SCRIPT_NOT_FOUND');
   const data=file.read();if(sha256Buffer(data)===runningState.runtime.sha256)throw Error('PATCH_SAME_AS_RUNNING');
   script=readAin(data);patched=1;if(file.path)patchFiles=[file.path];
  }else if(engine==='bgi'){
   const base=bgi.scan(runningDir),names=new Set(base.map(x=>x.name.toLowerCase())),overlay=new Map();
-  for(const [key,f] of found.files){if(!names.has(key))continue;let data;try{data=f.read();}catch{continue;}if(bgi.isScript(data))overlay.set(key,data);}
-  for(const dir of found.dirs){if(sameDir(dir,runningDir))continue;const arcs=bgi.arcFiles(dir);
-   for(const file of arcs){let entries;try{entries=bgi.readArc(file);}catch{continue;}for(const e of entries||[]){const key=e.name.toLowerCase();if(names.has(key)&&!overlay.has(key)&&bgi.isScript(e.data))overlay.set(key,Buffer.from(e.data));}}}
+  for(const f of [...found.files.values(),...found.backups]){const key=f.name.toLowerCase();if(!names.has(key)||overlay.has(key))continue;let data;try{data=f.read();}catch{continue;}if(bgi.isScript(data))overlay.set(key,data);}
+  const arcs=found.dirs.filter(dir=>!sameDir(dir,runningDir)).flatMap(dir=>bgi.arcFiles(dir));
+  for(const f of found.backups)if(/^data0\d{4}\.arc$/i.test(f.name))arcs.push(f.path);
+  for(const file of arcs){let entries;try{entries=bgi.readArc(file);}catch{continue;}for(const e of entries||[]){const key=e.name.toLowerCase();if(names.has(key)&&!overlay.has(key)&&bgi.isScript(e.data))overlay.set(key,Buffer.from(e.data));}}
   if(!overlay.size)throw Error('PATCH_SCRIPT_NOT_FOUND');
   // Scene by scene: a patched scene is used only when it has the same operands as the running one, checked on the
   // identifiers both keep (bgm004, daynt0001, voice names). Patches ported from another edition differ in a few scenes;
@@ -380,7 +498,7 @@ function buildPatch(runningState,source){
   translated=scenes.filter(x=>x.patched).flatMap(x=>x.lines);
   script={engine:'bgi',version:0,codepage:'mixed',lines,sizes:scenes.map(x=>x.lines.length),structure:{messages:lines.length,functions:scenes.length,functionHash:crypto.createHash('sha256').update(scenes.map(x=>x.name+':'+x.lines.length).join('\n')).digest('hex').slice(0,16)}};
  }else if(scenes.ENGINES[engine]){
-  const eng=scenes.ENGINES[engine],base=scenes.read(engine,runningDir);let list;
+  const eng=scenes.ENGINES[engine],base=scenes.read(engine,runningDir).map(identityScene);let list;
   found.running=runningDir;if(eng.patchLines)list=eng.patchLines(base,found);
   if(!list&&eng.patchLines&&(!eng.archives||engine==='siglus'))throw Error('PATCH_SCRIPT_NOT_FOUND');
   if(!list){
@@ -389,18 +507,18 @@ function buildPatch(runningState,source){
       them in scene\, below the folder a picked launcher stands for) */
    let own=[];try{own=(eng.sources?.(runningDir)||[]).map(f=>path.resolve(f).toLowerCase());}catch{}
    const ownFiles=new Set(own),ownDirs=new Set(own.map(f=>path.dirname(f)));
-   for(const [key,f] of found.files){if(!names.has(key)||!eng.test(f.name)||f.path&&(sameDir(path.dirname(f.path),runningDir)||ownFiles.has(path.resolve(f.path).toLowerCase())))continue;try{overlay.set(key,f.read());}catch{}}
+   for(const f of [...found.files.values(),...found.backups]){const key=f.name.toLowerCase();if(overlay.has(key)||!names.has(key)||!eng.test(f.name)||f.path&&!f.backup&&(sameDir(path.dirname(f.path),runningDir)||ownFiles.has(path.resolve(f.path).toLowerCase())))continue;try{overlay.set(key,f.read());}catch{}}
    for(const dir of found.dirs){if(sameDir(dir,runningDir)||ownDirs.has(path.resolve(dir).toLowerCase()))continue;let items=[];try{items=eng.archives(dir);}catch{}for(const item of items){const key=item.name.toLowerCase();if(names.has(key)&&!overlay.has(key))try{overlay.set(key,item.read());}catch{}}}
    /* E594 (user: picked 丑小鸭与文字祸.exe and was told nothing was found) the patch carries an archive of this engine under
       its own name, here patch.npk inside the EVB package mojika_cn.mys: open any file with the script archive's extension
       that is not the game's own; one packed in EVB is copied to a temp file first */
    if(!overlay.size&&eng.archiveEntries&&eng.hint){const ext=path.extname(eng.hint).toLowerCase();
-    for(const f of found.files.values()){if(!ext||path.extname(f.name).toLowerCase()!==ext)continue;if(f.path&&ownFiles.has(path.resolve(f.path).toLowerCase()))continue;
+    for(const f of [...found.files.values(),...found.backups]){if(!(eng.archiveName?.(f.name)||ext&&path.extname(f.name).toLowerCase()===ext))continue;if(f.path&&ownFiles.has(path.resolve(f.path).toLowerCase()))continue;
      let file=f.path,tmp='';try{if(!file){tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'megulit-patch-'));file=path.join(tmp,path.basename(f.name));fs.writeFileSync(file,f.read());}
       for(const e of eng.archiveEntries(file)||[]){const key=e.name.toLowerCase();if(names.has(key)&&!overlay.has(key))try{overlay.set(key,e.read());}catch{}}}catch{}finally{if(tmp)fs.rmSync(tmp,{recursive:true,force:true});}}}
    if(!overlay.size)throw Error('PATCH_SCRIPT_NOT_FOUND');
    // File by file: same number of text lines and the same anchors (commands, labels, file names), else the running text.
-   list=scenes.read(engine,runningDir,overlay).map((scene,i)=>{const own=base[i];if(!scene.patched||!own||own.name!==scene.name)return own||scene;
+   list=scenes.read(engine,runningDir,overlay).map(identityScene).map((scene,i)=>{const own=base[i];if(!scene.patched||!own||own.name!==scene.name)return own||scene;
     if(scene.lines.length!==own.lines.length)return {...own,patched:false,skipped:'count'};
     const n=Math.min(scene.anchors.length,own.anchors.length);let same=0;for(let k=0;k<n;k++)if(scene.anchors[k]===own.anchors[k])same++;
     if(own.anchors.length>=5&&(Math.abs(scene.anchors.length-own.anchors.length)>own.anchors.length*.1||same<own.anchors.length*.9))return {...own,patched:false,skipped:'anchors'};
@@ -457,7 +575,13 @@ function importPatch(root,db,id,source,{auto=false,executable,imageSource}={}){
   if(error.message==='PATCH_SCRIPT_NOT_FOUND'&&picked!==source&&path.resolve(picked).toLowerCase().startsWith(path.resolve(path.dirname(row.executable)).toLowerCase()+path.sep))throw Error('PATCH_SAME_AS_RUNNING');
   if(error.message==='PATCH_SCRIPT_NOT_FOUND'&&packedLauncher(source,row.executable)){writeState(root,id,{patchLauncher:{file:source,at:Date.now()}});throw Error('PATCH_PACKED_LAUNCHER');}
   throw error;}
- let {script}=built;const {patched,sources,sections}=built,runtime=readIndex(state.runtime.index);
+ const persistedSource=imageSource||source,isDir=fs.statSync(persistedSource).isDirectory();
+ return storePatch(root,id,state,readIndex(state.runtime.index),built,{
+  dir:isDir?persistedSource:path.dirname(persistedSource),source:persistedSource,file:persistedSource,sha256:patchFingerprint(persistedSource),auto
+ });
+}
+function storePatch(root,id,state,runtime,built,patch){
+ let {script}=built;const {patched,sources,sections}=built;
  // Lines the patch left in Japanese must equal the running script at the same index (same measure as the original import).
  let alignment=align({...script,structure:script.structure},runtime);
  const keyed=sections?.some(section=>section.keyed)?sections.flatMap(section=>Array(section.length).fill(section.keyed)):undefined;
@@ -465,13 +589,36 @@ function importPatch(root,db,id,source,{auto=false,executable,imageSource}={}){
  if(pc.verdict.lines){script={...script,lines:pc.verdict.lines};alignment=align({...script,structure:script.structure},runtime);}
  alignment={...alignment,reliable:alignment.reliable&&pc.verdict.ok,pairing:pc.report};
  if(!pc.report.total)throw Error('PATCH_NOT_TRANSLATED');
+ let cachedLines=patch.cachedLines||0;
+ if(alignment.reliable&&!cachedLines){
+  rememberPairs(root,id,script.engine,runtime.lines,script.lines,runtime.roles,sections);
+  if(patch.auto)cachedLines=verifiedPairs.apply(verifiedPairs.read(pairCacheFile(root,id),script.engine),runtime,script.lines);
+  if(cachedLines)alignment.pairing={...alignment.pairing,...sampler.census(script.lines,runtime.lines)};
+ }
  const coverage=patchCoverage(runtime.lines,script.lines,sections,alignment.reliable);
  const quality=require('./script-translation-quality.cjs').translationQuality(runtime,alignment.reliable?script.lines:null);
  if(quality)coverage.translationQuality=quality;
  const patchStatus=!alignment.reliable?'unreliable':coverage.script.paired?'ready':coverage.interface.paired?'interface-only':'unreliable';
- const persistedSource=imageSource||source,hash=patchFingerprint(persistedSource),isDir=fs.statSync(persistedSource).isDirectory();
- const index=writeIndex(root,id,'patch-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'patch',engine:script.engine,version:script.version,codepage:script.codepage,source:{file:source,sha256:hash,sources},structure:script.structure,lines:script.lines});
- return writeState(root,id,{patch:{dir:isDir?persistedSource:path.dirname(persistedSource),source:persistedSource,file:persistedSource,sha256:hash,index,lines:script.lines.length,scenes:patched,fontMapped:!!script.fontMapped,auto,coverage,sources,runtimeSha:state.runtime.sha256,reader:state.runtime.reader||'',version:PATCH_VERSION},patchAlignment:alignment,patchStatus,patchSearch:{...state.patchSearch,running:false,declined:false},error:''});
+ const hash=cachedLines?sha256Buffer(JSON.stringify([state.runtime.sha256,script.lines])):patch.sha256;
+ const index=writeIndex(root,id,'patch-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'patch',engine:script.engine,version:script.version,codepage:script.codepage,source:{file:patch.file,sha256:hash,sources},structure:script.structure,lines:script.lines});
+ return writeState(root,id,{patch:{...patch,sha256:hash,index,lines:script.lines.length,scenes:patched,fontMapped:!!script.fontMapped,coverage,sources,cachedLines,runtimeSha:state.runtime.sha256,reader:state.runtime.reader||'',version:PATCH_VERSION},patchAlignment:alignment,patchStatus,patchSearch:{...state.patchSearch,running:false,declined:false},error:''});
+}
+
+function restoreCachedPatch(root,id,state){
+ const pairs=verifiedPairs.read(pairCacheFile(root,id),state.runtime.engine);
+ if(!pairs.size)return null;
+ const runtime=readIndex(state.runtime.index),lines=runtime.lines.slice();
+ const cachedLines=verifiedPairs.apply(pairs,runtime,lines);
+ if(!cachedLines)return null;
+ // These lines have already passed alignment in their source build. The new
+ // positions were selected by exact Japanese text, independently of line order.
+ const sections=[];
+ for(let i=0;i<lines.length;i++){
+  const scope=runtime.roles?.[i]==='i'?'interface':'script',last=sections.at(-1);
+  if(last?.scope===scope)last.length++;else sections.push({scope,length:1,keyed:true});
+ }
+ return storePatch(root,id,state,runtime,{script:{...runtime,lines},sections,sources:[],patched:0},
+  {auto:state.patch?.auto??true,cachedLines,source:'',file:'',dir:''});
 }
 
 /* A drive already mounted by the user is a directory. Image files go through the local
@@ -484,13 +631,14 @@ async function importPatchSource(root,db,id,source,options={}){
  if(!disc.IMAGE.test(source)){
   const row=gameRow(db,id),state=scanRunning(root,id,row.executable);
   const engine=state.runtime?.engine,name=path.basename(source),adapter=scenes.ENGINES[engine],hintExt=path.extname(patchHint(state.runtime)).toLowerCase();
-  const matchesHint=hintExt&&path.extname(source).toLowerCase()===hintExt;
+  const scriptName=name.replace(/\.bak$/i,'');
+  const matchesHint=hintExt&&path.extname(scriptName).toLowerCase()===hintExt;
   let looseBgi=false;
   if(engine==='bgi'&&!matchesHint){
    const fd=fs.openSync(source,'r'),header=Buffer.alloc(32);
    try{fs.readSync(fd,header,0,header.length,0);looseBgi=bgi.isScript(header);}finally{fs.closeSync(fd);}
   }
-  if(!(matchesHint||looseBgi||adapter?.test?.(name)||evbData(source)))throw Error('PATCH_SOURCE_TYPE');
+  if(!(matchesHint||looseBgi||adapter?.test?.(scriptName)||adapter?.archiveName?.(scriptName)||evbData(source)))throw Error('PATCH_SOURCE_TYPE');
   return importPatch(root,db,id,source,options);
  }
  const cue=/\.cue$/i.test(source);
@@ -515,10 +663,22 @@ function nearbyPatchSources(executable,engine){
  /* E328 a game switched to Japanese by MeguLit keeps the files it replaced (the translation patch) in its backup
     folders; those are the patch, so they are tried first and zero-latency translation follows the Japanese import. */
  if(engine==='siglus')out.push(dir);
- for(const rel of ['.megulit-japanese-import/files','.megulit-japanese/yuris','.megulit-japanese/dat']){const b=path.join(dir,rel);try{if(fs.statSync(b).isDirectory())out.push(b);}catch{}}
+ for(const rel of ['.megulit-japanese-import/files','.megulit-japanese-import','.megulit-japanese/yuris','.megulit-japanese/dat','megulit-original-backup']){const b=path.join(dir,rel);try{if(fs.statSync(b).isDirectory())out.push(b);}catch{}}
+ // Probe a backup as a separate source. A live file with the same basename
+ // otherwise hides the backup in engines that look up loose scripts by name.
+ function backupDirs(folder,insidePatch){
+  let entries;try{entries=fs.readdirSync(folder,{withFileTypes:true});}catch{return;}
+  for(const entry of entries){
+   if(!entry.isDirectory()||SKIP_DIR.test(entry.name))continue;
+   const child=path.join(folder,entry.name);
+   if(require('./original-engines/kit.cjs').backupDirectory(entry.name))out.push(child);
+   else if(!insidePatch&&/patch|日化|补丁|補丁|パッチ/i.test(entry.name)){backupDirs(child,true);out.push(child);}
+  }
+ }
+ backupDirs(dir,false);
  if(engine!=='siglus')out.push(dir);
  try{for(const e of fs.readdirSync(parent,{withFileTypes:true}))if(e.isDirectory()&&!sameDir(path.join(parent,e.name),dir)&&!SKIP_DIR.test(e.name))out.push(path.join(parent,e.name));}catch{}
- return out;
+ return [...new Set(out)];
 }
 // Bumped when the way patches are read changes; older stored patches are rebuilt before use.
 /* 3: KiriKiri cx Chinese slot found by its text, ASCII-quoted slots take the Japanese brackets (2026-11-13) */
@@ -550,11 +710,25 @@ function refreshCachedPatchReport(root,id,state){
    included) met a 42420-line patch from the fixed reader, pairing called it unrelated text and the patch was dropped. The
    index now also carries a stamp of the reader code; another stamp reads the script again and rebuilds the patch. */
 const READER=(()=>{try{const h=require('node:crypto').createHash('sha256');const dir=path.join(__dirname,'original-engines');
+ if(module.adaptDigest)h.update(module.adaptDigest);
  for(const f of fs.readdirSync(dir).filter(n=>n.endsWith('.cjs')).sort())h.update(f+'|').update(fs.readFileSync(path.join(dir,f)));
  /* E561 the adapter-pack runtime reads scripts too: a fix to it reads the games it serves again */
  try{h.update('adapter-packs|').update(fs.readFileSync(path.join(__dirname,'adapter-packs.cjs')));}catch{}
  return h.digest('hex').slice(0,12);}catch{return '';}})();
+function projectedIndexStale(state){
+ // A legacy index has no display field yet. The reader declares whether it needs one.
+ if(state?.runtime?.engine==='naninovel')return state.runtime.reader!==READER;
+ if(!hasDisplayProjection(state?.runtime?.engine))return false;
+ const own=state.original;
+ const runtime=state.runtime;
+ if(runtime.reader!==READER||!runtime.index||!fs.existsSync(runtime.index))return true;
+ return state.status==='ready'&&!!own?.auto&&!own.backup&&(own.reader!==READER||!own.index||!fs.existsSync(own.index));
+}
 const autoRuns=new Map();
+function patchDeclined(state){
+ const search=state?.patchSearch;
+ return !!search?.declined&&(search.explicit===true||!search.runtimeSha||!state.runtime||search.runtimeSha===state.runtime.sha256);
+}
 // Fire and forget, with its own database handle (callers' handles close when their request ends).
 /* 2026-11-14 the search runs in a worker thread (services/text-source-worker.cjs): on the service thread it held every other
    request while it walked the folders next to the game. One search per game at a time; later calls share it. */
@@ -568,6 +742,8 @@ function autoPatch(root,db,id,options={}){
  id=String(id);if(autoRuns.has(id))return autoRuns.get(id);
  const run=(async()=>{
   const row=gameRow(db,id);let state=scanRunning(root,id,row.executable);if(!state.runtime||state.status!=='native-japanese')return {skipped:'not-japanese'};
+  if(patchDeclined(state)&&!options.force)return {declined:true};
+  try{rememberPreviousPair(root,id,state);}catch{}
   if(state.patch?.source&&!fs.existsSync(state.patch.source))try{state=refreshCachedPatchReport(root,id,state);}catch{}
   // A stored patch whose running script changed (game update, new line order) is rebuilt from where it was found.
   // A stored patch built by an older reader (E286: a name column taken for the translation) is rebuilt the same way.
@@ -575,67 +751,93 @@ function autoPatch(root,db,id,options={}){
      restore was undone, 2026-11-13) pairs nothing; when its source folder is gone too it is searched for again. */
   const stale=state.patch&&state.patch.version!==PATCH_VERSION,outdated=!!state.patch&&(state.patch.runtimeSha!==state.runtime.sha256||(state.patch.reader?state.patch.reader!==(state.runtime.reader||''):!!state.patch.source&&fs.existsSync(state.patch.source)));
   const settled=state.patchStatus==='ready'||state.patchStatus==='interface-only';
+  const fromFile=r=>r.patchStatus==='ready'&&r.patch.coverage.script.paired>(r.patch.cachedLines||0);
+  let cachedResult=null;
   if(state.patch?.source&&(stale||!settled||outdated)&&fs.existsSync(state.patch.source)&&!(stale&&state.patch.auto&&state.runtime.engine==='siglus')){
-   try{const r=await importPatchSource(root,db,id,state.patch.source,{auto:!!state.patch.auto});if(r.patchStatus==='ready')return {found:state.patch.source,rebuilt:true};}catch{}
+   try{
+    const r=await importPatchSource(root,db,id,state.patch.source,{auto:!!state.patch.auto});
+    if(fromFile(r))return {found:state.patch.source,rebuilt:true};
+    if(r.patchStatus==='ready')cachedResult=r;
+   }catch{}
    if((stale||state.patchStatus==='ready')&&state.patch.auto){state=writeState(root,id,{patch:null,patchAlignment:null,patchStatus:'none',patchSearch:{...state.patchSearch,at:0}});options={...options,force:true};}}
   else if(state.patch?.auto&&(stale||outdated)&&settled){state=writeState(root,id,{patch:null,patchAlignment:null,patchStatus:'none',patchSearch:{...state.patchSearch,at:0}});options={...options,force:true};}
-  if(state.patchStatus==='ready'&&patchCurrent(state))return {kept:true};
+  if(!outdated&&state.patchStatus==='ready'&&patchCurrent(state)&&!(options.force&&state.patch.cachedLines))return {kept:true};
   /* A script the user picked is theirs: the drive search below tries other games' scripts (SenrenBanka's for Fata Morgana)
      and every try rewrote the stored patch, so a failed search left a stranger's pairing and no patch. */
-  state=readState(root)[id]||state;if(state.patch&&!state.patch.auto&&!options.force)return {manual:true};
-  if(state.patchSearch?.declined&&!options.force)return {declined:true};
+  state=readState(root)[id]||state;
+  if(outdated&&state.patch&&!state.patch.auto&&!options.force&&restoreCachedPatch(root,id,state))return {found:'cache'};
+  if(state.patch&&!state.patch.auto&&!options.force)return {manual:true};
+  const engine=state.runtime.engine||'system4',scanDrives=options.drives!==false&&!!ADAPTERS[engine].marker;
   const recent=state.patchSearch?.at&&Date.now()-state.patchSearch.at<(options.maxAge??864e5)&&state.patchSearch.runtimeSha===state.runtime.sha256&&(state.patchSearch.reader||'')===(state.runtime.reader||'');
-  if(recent&&!options.force)return {cached:true};
+  // A nearby miss in the dialog does not exhaust the broader search at game start.
+  if(recent&&!options.force&&(!scanDrives||!state.patchSearch.nearbyOnly))return {cached:true};
   writeState(root,id,{patchSearch:{...state.patchSearch,running:true,declined:false,at:Date.now()}});
-  const before=readState(root)[id]||{},tried=new Set();let found=null,diagnostic=null;
+  const before=readState(root)[id]||{},tried=new Set(),locations=[];let found=null,diagnostic=null;
   const attempt=source=>{
    const key=path.resolve(source).toLowerCase();if(found||tried.has(key))return;
    tried.add(key);
    try{
     const r=importPatch(root,db,id,source,{auto:true});
-    if(r.patchStatus==='ready')found=source;
+    if(fromFile(r))found=source;
+    else if(r.patchStatus==='ready'&&(!cachedResult||r.patch.coverage.interface.paired>cachedResult.patch.coverage.interface.paired))cachedResult=r;
     if(r.patchStatus==='interface-only'&&(!diagnostic||r.patch.coverage.interface.paired>diagnostic.patch.coverage.interface.paired))diagnostic=r;
    }catch{}
   };
+  const useCache=()=>{
+   if(!cachedResult)return restoreCachedPatch(root,id,state);
+   const {patch,patchAlignment,patchStatus}=cachedResult;
+   return writeState(root,id,{patch,patchAlignment,patchStatus});
+  };
   try{
-   for(const source of nearbyPatchSources(row.executable,state.runtime.engine))attempt(source);
-   if(!found&&options.drives!==false&&ADAPTERS[state.runtime.engine||'system4'].marker){
-    const engine=state.runtime.engine||'system4',marker=engine==='system4'?path.basename(state.runtime.file):'sysprg.arc';
+   const dir=path.dirname(row.executable);
+   const nearby=nearbyPatchSources(row.executable,state.runtime.engine);
+   for(const source of nearby){
+    if(found)break;
+    const relative=path.relative(dir,source);
+    if(relative.startsWith('..'+path.sep))continue;
+    if(relative)locations.push(relative.split(path.sep).join('/'));
+    attempt(source);
+   }
+   if(!found&&!options.force&&useCache())found='cache';
+   if(!found)for(const source of nearby)attempt(source);
+   if(!found&&scanDrives){
+    const marker=engine==='system4'?path.basename(state.runtime.file):'sysprg.arc';
     const search=await findCandidates(path.parse(marker).name,path.dirname(row.executable).toLowerCase(),{ext:path.extname(marker),roots:options.roots||localRoots(),deadline:Date.now()+(options.timeout||30000)});
     for(const file of search.found)attempt(path.dirname(file));
    }
+   if(!found&&options.force&&useCache())found='cache';
   }finally{
    const now=readState(root)[id]||{};
    const fallback=before.patch&&!before.patch.auto?before:diagnostic||before;
-   writeState(root,id,{patchSearch:{at:Date.now(),running:false,declined:false,found:!!found,source:found||'',tried:tried.size,runtimeSha:now.runtime?.sha256||'',reader:now.runtime?.reader||''},...(found||now.patchStatus==='ready'?{}:{patchStatus:fallback.patch?fallback.patchStatus||'none':'none',patch:fallback.patch||null,patchAlignment:fallback.patch?fallback.patchAlignment||null:null})});
+   writeState(root,id,{patchSearch:{at:Date.now(),running:false,declined:false,nearbyOnly:options.drives===false,found:!!found,source:found||'',locations,tried:tried.size,runtimeSha:now.runtime?.sha256||'',reader:now.runtime?.reader||''},...(found||now.patchStatus==='ready'?{}:{patchStatus:fallback.patch?fallback.patchStatus||'none':'none',patch:fallback.patch||null,patchAlignment:fallback.patch?fallback.patchAlignment||null:null})});
   }
   return found?{found}:{notFound:true,tried:tried.size};
  })().finally(()=>autoRuns.delete(id));
  autoRuns.set(id,run);return run;
 }
-// Removing a patch the search found also stops the search from bringing it back.
-function clearPatch(root,id){const s=readState(root)[id];return writeState(root,id,{patch:null,patchAlignment:null,patchStatus:'none',patchSearch:{...s?.patchSearch,running:false,declined:!!s?.patch?.auto}});}
+// Only an explicit removal suppresses discovery. Keep legacy declines and repeated removals.
+function clearPatch(root,id){const s=readState(root)[id];return writeState(root,id,{patch:null,patchAlignment:null,patchStatus:'none',patchSearch:{...s?.patchSearch,running:false,explicit:true,declined:!!(s?.patch||s?.patchSearch?.declined)}});}
 /* E360 one word for the game page and the library, from the saved state only (no scan): patch = the translation
    group's / release's own Chinese is ready, machine = Japanese script read, the next lines are machine-translated ahead,
    needs-japanese = a Chinese build (restore or import the Japanese release), preparing, none, unknown (not checked yet). */
 function brief(root,id){const s=readState(root)[String(id)];if(!s)return 'unknown';
  /* patch-unreliable: a Chinese script is set but failed pairing, so it is not used; patch-removed: the user removed the found one */
- if(s.status==='native-japanese')return s.patchStatus==='ready'&&patchCurrent(s)?'patch':s.patch&&s.patchStatus==='unreliable'?'patch-unreliable':s.patchSearch?.declined?'patch-removed':'machine';
+ if(s.status==='native-japanese')return s.patchStatus==='ready'&&patchCurrent(s)?'patch':s.patch&&s.patchStatus==='unreliable'?'patch-unreliable':patchDeclined(s)?'patch-removed':'machine';
  if(s.status==='ready')return 'patch';if(s.status==='awaiting-original'||s.status==='chinese-only'||s.status==='needs-recheck')return 'needs-japanese';
  if(s.status==='preparing')return 'preparing';return 'none';}
 function status(root,db,id){
  const row=gameRow(db,id),saved=readState(root)[id];let state=saved;
  const runtimeMatches=saved?.runtime&&runtimeMatchesExecutable(saved.runtime,row.executable);
- try{if(!runtimeMatches||!sameDir(runningDirOf(saved.runtime),path.dirname(row.executable))||!fs.existsSync(saved.runtime.file)||saved.runtime.sha256!==fingerprint({engine:saved.runtime.engine||'system4',target:saved.runtime.file}))state=scanRunning(root,id,row.executable);}catch(error){state={...saved,runtime:runtimeMatches?saved.runtime:null,status:'failed',error:String(error.message||error)};}
+ try{if(!runtimeMatches||projectedIndexStale(saved)||!sameDir(runningDirOf(saved.runtime),path.dirname(row.executable))||!fs.existsSync(saved.runtime.file)||saved.runtime.sha256!==fingerprint({engine:saved.runtime.engine||'system4',target:saved.runtime.file}))state=scanRunning(root,id,row.executable);}catch(error){state={...saved,runtime:runtimeMatches?saved.runtime:null,status:'failed',error:String(error.message||error)};}
  try{state=refreshCachedPatchReport(root,id,state);}catch{}
  /* Live test 2026-11-13 (Summer Pockets, 魔法少女ノ魔女裁判, DDLC Plus): patches aligned before E496 had no pairing report, so the
     game page could not say total/paired/unpaired. Sample it once from the saved indexes; the verdict is reported, the state kept. */
  try{if(state?.patchStatus==='ready'&&patchCurrent(state)&&state.patch?.index&&state.runtime?.index&&state.patchAlignment&&!state.patchAlignment.pairing){const z=readIndex(state.patch.index),j=readIndex(state.runtime.index);if(z.lines.length===j.lines.length){const pc=pairCheck(z.lines,j.lines,{into:'ja',zhSizes:z.sizes,jaSizes:j.sizes,structureOk:state.patchAlignment.sameStructure!==false});state=writeState(root,id,{patchAlignment:{...state.patchAlignment,pairing:pc.report}});}}}catch{}
  const {index:_a,...runtime}=state?.runtime||{},{index:_b,...original}=state?.original||{};
- const patchInfo=patchCurrent(state)?{dir:state.patch.dir,file:state.patch.file,source:state.patch.source||state.patch.file,lines:state.patch.lines,auto:!!state.patch.auto,fontMapped:!!state.patch.fontMapped,coverage:state.patch.coverage,sources:state.patch.sources}:null;
+ const patchInfo=patchCurrent(state)?{dir:state.patch.dir,file:state.patch.file,source:state.patch.source||state.patch.file,lines:state.patch.lines,auto:!!state.patch.auto,fontMapped:!!state.patch.fontMapped,coverage:state.patch.coverage,sources:state.patch.sources,cachedLines:state.patch.cachedLines||0}:null;
  /* E288 (user: the dialog stayed on 正在查找 for good after removing a patch): every status poll starts autoPatchLater, so
     an entry in autoRuns says nothing; only a search that really scans (it records running) counts, for two minutes at most. */
- const searching=!!state?.patchSearch?.running&&Date.now()-(state.patchSearch.at||0)<120000,patchSearch=state?.patchSearch||searching?{running:searching,found:!!state?.patchSearch?.found,at:state?.patchSearch?.at||0,declined:!!state?.patchSearch?.declined}:null;
+ const searching=!!state?.patchSearch?.running&&Date.now()-(state.patchSearch.at||0)<120000,patchSearch=state?.patchSearch?{running:searching,found:!!state.patchSearch.found,at:state.patchSearch.at||0,declined:patchDeclined(state),locations:state.patchSearch.runtimeSha===state.runtime?.sha256?state.patchSearch.locations:undefined}:null;
  const engine=scenes.acceptsExecutable(state?.engine,row.executable)?state?.engine||'':'';
  return {preparing:state?.status==='preparing'?state.preparing||null:null,patchSearch,patchHint:patchHint(state?.runtime),patchLauncher:state?.patchLauncher?.file&&fs.existsSync(state.patchLauncher.file)?{file:state.patchLauncher.file}:null,gameDir:path.dirname(row.executable),patch:patchInfo,patchStatus:patchInfo?state.patchStatus||'none':'none',patchAlignment:patchInfo?state.patchAlignment||null:null,engine,status:state?.status||'unsupported',mode:state?.mode||'off',error:state?.error||'',lastSearch:state?.lastSearch?{at:state.lastSearch.at,found:state.lastSearch.found,searched:state.lastSearch.searched,complete:state.lastSearch.complete}:null,runtime:state?.runtime?runtime:null,original:state?.original?original:null,alignment:state?.alignment||null};
 }
@@ -649,7 +851,7 @@ class Matcher{
     translation was a machine one): the script line an OCR row stands for. Bigram overlap (Dice) of the row against the same
     length of each line near the reading position (or anywhere before the first match); a row that is most of a line and
     agrees at 0.8 or more gives the whole script line. '' when nothing is that close. */
- near(text){const s=matchKey(text);if(s.length<6)return -1;const grams=t=>{const m=new Map();for(let i=0;i+1<t.length;i++){const g=t.slice(i,i+2);m.set(g,(m.get(g)||0)+1);}return m;};const a=grams(s);
+ near(text){const s=matchKey(this.prepare(text));if(s.length<6)return -1;const grams=t=>{const m=new Map();for(let i=0;i+1<t.length;i++){const g=t.slice(i,i+2);m.set(g,(m.get(g)||0)+1);}return m;};const a=grams(s);
   const dice=t=>{const b=grams(t);let both=0;for(const [g,n] of a)both+=Math.min(n,b.get(g)||0);return 2*both/Math.max(1,s.length-1+t.length-1);};
   const from=this.last>=0?Math.max(0,this.last-40):0,to=this.last>=0?Math.min(this.normalized.length,this.last+600):this.normalized.length;let best=-1,score=0;
   for(let i=from;i<to;i++){const t=this.normalized[i];if(!t||t.length<s.length*.6||s.length<t.length*.6&&t.length-s.length>12)continue;const d=dice(t.slice(0,s.length+2));if(d>score){score=d;best=i;}}
@@ -657,14 +859,16 @@ class Matcher{
  // A vanished OCR group can contain just the end of a line being replaced.
  // A complete short line anywhere in the script takes precedence. Keep the reading position intact.
  ocrSuffix(text){
-  const raw=matchKey(text),tail=raw.replace(/^[・…]+/u,'');
+  const raw=matchKey(this.prepare(text)),tail=raw.replace(/^[・…]+/u,'');
   if(!/^[ぁ-ヺ一-龯々ー]{3,10}[。！？]$/u.test(tail))return false;
   for(const key of [raw,tail]){
    if(this.heads.get(key.slice(0,4))?.some(i=>this.normalized[i]===key))return false;
   }
   return this.normalized.some(line=>line.length>=tail.length+2&&line.endsWith(tail));
  }
- constructor(runtimeLines,originalLines){this.isUntranslated=untranslatedJapanese(runtimeLines);this.rt=runtimeLines;this.og=originalLines;this.normalized=runtimeLines.map(matchKey);this.heads=new Map();this.normalized.forEach((t,i)=>{if(!t)return;const k=t.slice(0,4);if(!this.heads.has(k))this.heads.set(k,[]);this.heads.get(k).push(i);});this.last=-1;}
+ constructor(runtimeLines,originalLines,prepare=unchanged,identityLines=null){this.prepare=prepare;this.isUntranslated=untranslatedJapanese(runtimeLines);this.rt=runtimeLines;this.og=originalLines;this.normalized=runtimeLines.map(matchKey);
+  this.identityKeys=identityLines?.map((line,i)=>line===runtimeLines[i]?this.normalized[i]:matchKey(line));
+  this.heads=new Map();this.normalized.forEach((t,i)=>{if(!t)return;const k=t.slice(0,4);if(!this.heads.has(k))this.heads.set(k,[]);this.heads.get(k).push(i);});this.last=-1;}
  /* 2026-11-13 (涙 name screen: 「あなたの現在の名前は『春日　光一』、」 lost its head as if it were a speaker): a line after the
     first of a joined text is also tried whole, without the speaker cut */
  /* 2026-11-19 (素晴らしき日々, BGI: 「……そして」 and 「ヒラヒラ服だわね……」」 are two messages with the resource line ev0001_l between
@@ -698,7 +902,7 @@ class Matcher{
  save(){return [this.last,this.recent?this.recent.slice():null,this.maybe];}
  load(v){if(Array.isArray(v)){[this.last,this.recent,this.maybe]=v;}}
  // Identify the original script entries in a hook packet without advancing the translation lookup cursor.
- pageParts(text){const flat=plainKey(text),key=matchKey(text);if(!flat||!key)return [];
+ pageParts(text){const input=this.prepare(text),flat=plainKey(input),key=matchKey(input);if(!flat||!key)return [];
   // A whole authored row wins over a possible split, even if its translation is ambiguous at this position.
   const row=this.heads.get(key.slice(0,4))?.find(i=>plainKey(this.rt[i])===flat);
   if(row!==undefined)return [inlineTags(this.rt[row])];
@@ -709,7 +913,7 @@ class Matcher{
  }finally{this.load(before);}}
  // Recover a dialogue callback from a secondary stream only when it is the following authored row.
  pageNext(previous,text){
-  const tail=plainKey(text);if(!tail)return false;
+  const tail=plainKey(this.prepare(text));if(!tail)return false;
   const before=this.save();try{
    const r=this.match(previous);
    return ['exact','high'].includes(r.status)&&r.method!=='guess'&&r.method!=='same-text'&&r.indices?.length>0&&plainKey(this.rt[r.indices.at(-1)+1])===tail;
@@ -717,6 +921,7 @@ class Matcher{
  }
  // A packet bounded by two drawn rows proves that its entries took place between them.
  pageBetween(previous,packet,next){
+  previous=this.prepare(previous);packet=this.prepare(packet);next=this.prepare(next);
   const before=plainKey(previous),after=plainKey(next),key=matchKey(packet);
   if(!before||!key||!after)return [];
   const candidates=this.heads.get(matchKey(previous).slice(0,4))||[];
@@ -734,8 +939,13 @@ class Matcher{
  recentPick(found){for(const a of [...(this.recent||[])].reverse()){if(a===this.last)continue;const c=found.filter(c=>c[0]>a&&c[0]-a<=400).sort((x,y)=>x[0]-y[0]);if(c.length)return {c:c[0],method:'recent'};}
   const near=found.filter(c=>c[0]<this.last&&this.last-c.at(-1)<=60).sort((x,y)=>y[0]-x[0]);return near.length?{c:near[0],method:'near-back'}:null;}
  match(text){
-  const s=matchKey(text);if(!s)return {status:'none',method:'empty'};const starts=new Set();for(let k=Math.min(4,s.length);k>=1;k--)for(const i of this.heads.get(s.slice(0,k))||[])if(s.startsWith(this.normalized[i]))starts.add(i);
-  const found=[...starts].map(i=>this.cover(i,s,text)).filter(Boolean);if(!found.length)return {status:'none',method:'no-cover'};
+  const input=this.prepare(text),s=matchKey(input);if(!s)return {status:'none',method:'empty'};const starts=new Set();for(let k=Math.min(4,s.length);k>=1;k--)for(const i of this.heads.get(s.slice(0,k))||[])if(s.startsWith(this.normalized[i]))starts.add(i);
+  let found=[...starts].map(i=>this.cover(i,s,input)).filter(Boolean);if(!found.length)return {status:'none',method:'no-cover'};
+  // Two source rows can look the same after expanding the display escapes. Prefer the captured spelling.
+  if(found.length>1&&this.identityKeys){
+   const raw=matchKey(text),exact=found.filter(row=>row.map(i=>this.identityKeys[i]).join('')===raw);
+   if(exact.length)found=exact;
+  }
   let pick,method,status,alt,cont=[],open=false;
   if(found.length===1){pick=found[0];method='unique';status='exact';}
   else{/* a line that grew (core/sentence-pieces.cjs) starts before the reading position and ends on or past it: the piece's own
@@ -807,7 +1017,10 @@ function liveProvider(root,id,executable){
   try{let state=scanRunning(root,id,executable);const eng=scenes.ENGINES[state.runtime?.engine];
    if(state.runtime&&eng?.live){
     const fresh=state.patchStatus==='ready'&&state.patch?.runtimeSha===state.runtime.sha256&&state.patch.version===PATCH_VERSION;
-    if(eng.patchLines&&state.status==='native-japanese'&&!fresh)try{importPatch(root,null,id,dir,{auto:true,executable});}catch{}
+    if(eng.patchLines&&state.status==='native-japanese'&&!fresh&&!patchDeclined(state)){
+     let imported;try{imported=importPatch(root,null,id,dir,{auto:true,executable});}catch{}
+     if(imported?.patchStatus!=='ready')restoreCachedPatch(root,id,state);
+    }
     if(eng.originalLines&&state.status!=='native-japanese')try{state=adoptOriginal(root,id,state,dir);}catch{}
     pruneIndexes(root,id);}
    inner=staticProvider(root,executable,{id});}catch{inner=null;}
@@ -827,7 +1040,7 @@ function liveProvider(root,id,executable){
   position(){return inner?.position?inner.position():-1;},
   save(){return inner?.save?{inner,v:inner.save()}:null;},
   load(x){if(x&&x.inner===inner)inner.load(x.v);},
-  upcoming(count){return inner?.upcoming?inner.upcoming(count):[];}};
+  upcoming(count,lines){return inner?.upcoming?inner.upcoming(count,lines):[];}};
 }
 // Each rebuild writes indexes under new names; only the ones in use are kept.
 function pruneIndexes(root,id){const s=readState(root)[id],keep=new Set([s?.runtime?.index,s?.original?.index,s?.patch?.index].filter(Boolean)),dir=indexDir(root,id);if(!s?.runtime?.index)return;
@@ -835,24 +1048,46 @@ function pruneIndexes(root,id){const s=readState(root)[id],keep=new Set([s?.runt
 // The Japanese script the engine lines up with the running (translated) one, kept as the original: the same import as a
 // picked Japanese copy (importOriginal), from what the engine read. Original mode is chosen unless it was turned off.
 function adoptOriginal(root,id,state,dir){
- const eng=scenes.ENGINES[state.runtime.engine],runtime=readIndex(state.runtime.index);let lines=eng.originalLines(dir);
+ const eng=scenes.ENGINES[state.runtime.engine],runtime=readIndex(state.runtime.index);
+ const {lines:identity,displayLines}=eng.originalProjection?eng.originalProjection(dir):{lines:eng.originalLines(dir)};
+ let lines=identity;
  if(!Array.isArray(lines)||lines.length!==runtime.lines.length||!lines.some(t=>t&&japaneseLine(t)))return state;
  const hash=crypto.createHash('sha256').update('original\n'+state.runtime.sha256).digest('hex');
- if(state.original?.sha256===hash&&state.original.index&&fs.existsSync(state.original.index)&&state.status==='ready')return state;
+ if(state.original?.sha256===hash&&state.original.index&&fs.existsSync(state.original.index)&&state.status==='ready'&&
+    (!hasDisplayProjection(state.runtime.engine)||state.original.reader===READER))return state;
  let alignment=align(runtime,{lines,structure:runtime.structure});
  const pc=pairCheck(runtime.lines,lines,{zhSizes:runtime.sizes,jaSizes:runtime.sizes});
  if(pc.verdict.lines){lines=pc.verdict.lines;alignment=align(runtime,{lines,structure:runtime.structure});}
  alignment={...alignment,reliable:alignment.reliable&&pc.verdict.ok,pairing:pc.report};
- const index=writeIndex(root,id,'original-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'original',engine:runtime.engine,version:0,codepage:'text',source:{file:dir,sha256:hash,dir},structure:runtime.structure,lines});
- return writeState(root,id,{original:{dir,file:dir,sha256:hash,index,codepage:'text',lines:lines.length,executable:'',auto:true},alignment,status:alignment.reliable?'ready':'unreliable',mode:state.mode||(alignment.reliable?'original':'off'),error:''});
+ // A repair made by pairCheck also applies to its corresponding display row.
+ const normalize=displayNormalizer(runtime);
+ const display=displayLines&&runtime.display?.map((row,i)=>
+  lines[row.identityIndex]===identity[row.identityIndex]?displayLines[i]:normalize(lines[row.identityIndex]||''));
+ const index=writeIndex(root,id,'original-'+hash.slice(0,16)+'.json',{schema:SCHEMA,role:'original',engine:runtime.engine,version:0,codepage:'text',source:{file:dir,sha256:hash,dir},structure:runtime.structure,lines,...(display?{displayLines:display}:{})});
+ if(alignment.reliable)rememberPairs(root,id,runtime.engine,lines,runtime.lines,runtime.roles);
+ return writeState(root,id,{original:{dir,file:dir,sha256:hash,index,codepage:'text',lines:lines.length,executable:'',auto:true,...(hasDisplayProjection(state.runtime.engine)?{reader:READER}:{})},alignment,status:alignment.reliable?'ready':'unreliable',mode:state.mode||(alignment.reliable?'original':'off'),error:''});
 }
 /* E545 what the provider for this program is built from: the reader keeps a provider whose key has not changed (its reading position too) and rebuilds one whose script, patch or mode changed while the game runs */
+/* A signed reader reads the running script in the text-source worker, once per game launch (each launch compiles its own copy
+   of this module) unless its cache already holds a readable index from this reader. Until then the installed index serves;
+   the reader's refresh timers pick up the new key. A failed or unready scan is tried again on the next launch. */
+const componentScans=new Set();
+function componentScan(root,id,program){
+ if(componentScans.has(id))return;
+ const cached=savedState(stateFile(root))[id]?.runtime;
+ if(cached?.reader===READER&&cached.index&&fs.existsSync(cached.index))return;
+ componentScans.add(id);
+ require('./text-source-worker.cjs').run(root,'scanRunning',[id,program],{snapshot:module.adaptSnapshot}).catch(()=>{});
+}
 function providerEntry(root,executable,id,{runtimeOnly=false}={}){
  const program=String(executable||''),dir=path.dirname(program).toLowerCase();
- return Object.entries(readState(root)).find(([key,s])=>(id===undefined||id===key)&&
+ if(module.adaptDigest&&id)componentScan(root,id,program);
+ const state=readState(root);
+ return Object.entries(state).find(([key,s])=>(id===undefined||id===key)&&
   (s?.runtime?.file?runningDirOf(s.runtime).toLowerCase()===dir&&runtimeMatchesExecutable(s.runtime,program):!runtimeOnly&&String(s?.gameDir||'').toLowerCase()===dir));
 }
 const indexDigests=new Map();
+/* index.lines is the identity projection. Classified display rows have their own field. */
 function scriptDigest(file){
  const stat=fs.statSync(file,{bigint:true}),stamp=[stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('|');
  const prior=indexDigests.get(file);if(prior?.stamp===stamp)return prior.digest;
@@ -890,7 +1125,7 @@ function contributionScript(root,exe,id){
 function providerKey(root,executable,id){const folder=path.dirname(String(executable||'')),dir=folder.toLowerCase();if(!dir||dir==='.')return '';
  const imported=require('../core/japanese-import-original.cjs'),archive=imported.archiveManifest(folder);
  if(archive)return 'archive|'+imported.archiveStamp(executable,archive);
- const embedded=require('./embedded-japanese.cjs').stamp(folder);if(embedded)return 'embedded|'+embedded;const entry=providerEntry(root,executable,id);if(!entry)return 'none|'+dir;const [entryId,s]=entry;return JSON.stringify([entryId,s.status||'',s.mode||'',s.runtime?.sha256||'',s.runtime?.index||'',s.patchStatus||'',s.patch?.index||'',s.patch?.version??'',s.patch?.runtimeSha||'',s.original?.index||'']);}
+ const embedded=require('./embedded-japanese.cjs').stamp(folder);if(embedded)return 'embedded|'+embedded;const entry=providerEntry(root,executable,id);if(!entry)return 'none|'+dir;const [entryId,s]=entry;return JSON.stringify([entryId,s.status||'',s.mode||'',s.runtime?.sha256||'',s.runtime?.index||'',s.patchStatus||'',s.patch?.index||'',s.patch?.version??'',s.patch?.runtimeSha||'',s.original?.index||'',...(hasDisplayProjection(s.runtime?.engine)?[s.runtime.reader,s.original?.reader]:[])]);}
 function archiveProvider(imported,executable,manifest){
  const index=imported.localArchive(executable,manifest);
  if(!index)return null;
@@ -917,21 +1152,43 @@ function provider(root,executable,opts={}){
  if(!opts.indexOnly&&(scenes.ENGINES[entry[1].runtime?.engine]?.live||!entry[1].runtime&&liveEngines().some(e=>e.eligible(gameDir))))return liveProvider(root,entry[0],executable);
  return staticProvider(root,executable,opts);
 }
+function displayPair(runtime,other=runtime){
+ if(!Array.isArray(runtime.display))return [runtime.lines,other.lines];
+ const lines=runtime.display.map(row=>row.text);
+ if(other===runtime)return [lines,lines];
+ if(Array.isArray(other.displayLines)&&other.displayLines.length===lines.length)return [lines,other.displayLines];
+ const normalize=displayNormalizer(runtime);
+ return [lines,runtime.display.map(row=>normalize(other.lines[row.identityIndex]||''))];
+}
+function displayMetadata(runtime,values,missing){
+ if(!values||!Array.isArray(runtime.display))return values;
+ const rows=runtime.display.map(row=>values[row.identityIndex]??missing);
+ return typeof values==='string'?rows.join(''):rows;
+}
 /* Learning (grammar examples, 2026-11-11): the imported script as index-aligned pairs, read-only (no import, no
    rebuild). ja[i] is the Japanese line, tr[i] its human translation or '' (a patch line left in Japanese is none);
    source is 'official' for a Chinese release with its Japanese original, 'group' for a translation group's patch. */
 function scriptPairs(root,executable){
  const entry=providerEntry(root,executable,undefined,{runtimeOnly:true});if(!entry)return null;const state=entry[1];
  try{
-  if(state.status==='ready'&&state.original?.index){const tr=readIndex(state.runtime.index).lines,ja=readIndex(state.original.index).lines;return {source:'official',ja,tr:ja.map((_,i)=>typeof tr[i]==='string'&&!japaneseLine(tr[i])?tr[i]:'')};}
-  if(state.status!=='native-japanese'||!state.runtime.index)return null;const ja=readIndex(state.runtime.index).lines;
+  const runtime=readIndex(state.runtime.index);
+  if(state.status==='ready'&&state.original?.index){const [tr,ja]=displayPair(runtime,readIndex(state.original.index));return {source:'official',ja,tr:ja.map((_,i)=>typeof tr[i]==='string'&&!japaneseLine(tr[i])?tr[i]:'')};}
+  if(state.status!=='native-japanese')return null;
   const patched=state.patchStatus==='ready'&&state.patch?.index&&patchCurrent(state);
-  if(!patched)return {source:'',ja,tr:[]};const og=readIndex(state.patch.index).lines;
+  const [ja,og]=displayPair(runtime,patched?readIndex(state.patch.index):runtime);
+  if(!patched)return {source:'',ja,tr:[]};
   return {source:'group',ja,tr:ja.map((t,i)=>{const o=inlineTags(og[i]);return sampler.translated(o,inlineTags(t))?o:'';})};
  }catch{return null;}
 }
 /* Reading (core/game-reading.cjs, #1134): the ruby of the whole stored script, one entry per line (null or [[base,reading],…]),
    from the Japanese original when it replaces the running script, else from the running script; null when there is none. */
+/* 2026-11-29 the stored script of a game for its game profile (core/game-memory-build.cjs): the index file, read by the caller (a worker
+   thread, so a 100 000-line index is not parsed on the service thread); null when the game has no ready script */
+function scriptIndexFile(root,executable,id){
+ const entry=providerEntry(root,executable,id,{runtimeOnly:true});if(!entry)return null;const state=entry[1];
+ const file=state.mode==='original'&&state.status==='ready'&&state.original?.index?state.original.index:state.runtime?.index;
+ return file&&fs.existsSync(file)?file:null;
+}
 function scriptRuby(root,executable,id){
  const entry=providerEntry(root,executable,id,{runtimeOnly:true});if(!entry)return null;const state=entry[1];
  try{const file=state.mode==='original'&&state.status==='ready'&&state.original?.index?state.original.index:state.runtime?.index;if(!file)return null;
@@ -939,24 +1196,67 @@ function scriptRuby(root,executable,id){
 }
 /* the script's speaker of a resolved line (index who, parallel to lines): speaker '' when the script names none */
 const withSpeaker=(r,who)=>{if(!r||!Array.isArray(who)||!Array.isArray(r.indices)||!r.indices.length)return r;const n=who[r.indices[0]];return typeof n==='string'&&n?{...r,speaker:n}:r;};
+/* the script's colour of a resolved line (index colors): only when every script line it spans has that one colour (a sentence over two
+   lines, grey then white, has none); none when the script gives none */
+const withColor=(r,colors)=>{if(!r||!Array.isArray(colors)||!Array.isArray(r.indices)||!r.indices.length)return r;const c=colors[r.indices[0]];return typeof c==='string'&&COLOR.test(c)&&r.indices.every(i=>colors[i]===c)?{...r,color:c}:r;};
+function displayColors(runtime,index=runtime){
+ const colors=colorsFit(index)?index.colors:null;if(!Array.isArray(runtime.display))return colors||undefined;
+ return colors?runtime.display.map(row=>colors[row.identityIndex]??null):undefined;
+}
+// The Matcher uses display positions. A classified row can name a speaker even without an identity slot.
+function displaySpeakers(runtime,index=runtime){
+ if(!Array.isArray(runtime.display))return index.who;
+ const who=whoFits(index)?index.who:null;
+ return runtime.display.map(row=>who?.[row.identityIndex]??String(row.speaker||'').slice(0,24));
+}
 function staticProvider(root,executable,opts={}){
  // BGI's and scene engines' script is the whole game folder, AIN is a file in it.
  const entry=providerEntry(root,executable,opts.id,{runtimeOnly:true});
- if(!entry?.[1]?.runtime?.file)return null;const [id,state]=entry;
- try{if(!opts.indexOnly&&fingerprint({engine:state.runtime.engine||'system4',target:state.runtime.file})!==state.runtime.sha256)return null;
-  if(state.mode==='original'&&state.status==='ready'&&state.original?.index){const og=readIndex(state.original.index),m=new Matcher(readIndex(state.runtime.index).lines,og.lines);
+ if(!entry?.[1]?.runtime?.file)return null;let [id,state]=entry;
+ try{if(!opts.indexOnly){
+  if(fingerprint({engine:state.runtime.engine||'system4',target:state.runtime.file})!==state.runtime.sha256)return null;
+  if(projectedIndexStale(state))state=scanRunning(root,id,executable);
+  if(!state.runtime?.index||projectedIndexStale(state))return null;
+ }
+  const rtIndex=readIndex(state.runtime.index),prepare=displayNormalizer(rtIndex);
+  function identityAliases(index,display){
+   return prepare===unchanged?null:rtIndex.display.map((row,i)=>index.lines[row.identityIndex]??display[i]);
+  }
+  function choice(japanese,chinese,roles,identityRoles,aliases){
+   const {choiceLookup}=require('./script-translation-quality.cjs');
+   const lookup=choiceLookup(japanese,chinese,roles,identityRoles);
+   const raw=aliases&&choiceLookup(aliases,chinese,roles,identityRoles);
+   return text=>{
+    const hit=raw?.(text);
+    return hit?.status==='exact'?hit:lookup(prepare(text));
+   };
+  }
+  if(state.mode==='original'&&state.status==='ready'&&state.original?.index){
+   const og=readIndex(state.original.index),[rt,ja]=displayPair(rtIndex,og),aliases=identityAliases(og,ja);
+   const m=new Matcher(rt,ja,prepare,identityAliases(rtIndex,rt));
    // The original's own ruby (BGI <R よみ>漢字</R>) for the restored lines: game readings before dictionary ones.
-   const readings=Array.isArray(og.ruby)?og.ruby:null,withRuby=r=>{if(!r||!readings||!Array.isArray(r.indices))return r;const pairs=r.indices.flatMap(i=>Array.isArray(readings[i])?readings[i]:[]);return pairs.length?{...r,ruby:pairs}:r;};
+   const roles=displayMetadata(rtIndex,og.roles||rtIndex.roles,'?');
+   const readings=Array.isArray(og.ruby)?displayMetadata(rtIndex,og.ruby,null):null,withRuby=r=>{if(!r||!readings||!Array.isArray(r.indices))return r;const pairs=r.indices.flatMap(i=>Array.isArray(readings[i])?readings[i]:[]);return pairs.length?{...r,ruby:pairs}:r;};
+   const who=displaySpeakers(rtIndex,og),colors=displayColors(rtIndex,og);
    // A patched game shown in Japanese: the patched line itself is the group's translation of the restored line.
-   return {kind:'original',resolveJapanese:require('./script-translation-quality.cjs').choiceLookup(og.lines,m.rt),resolveChoice:require('./script-translation-quality.cjs').choiceLookup(og.lines,m.rt,og.roles),hasLocalPairs:()=>og.lines.some((ja,i)=>japaneseLine(ja)&&localTranslation(m.rt[i])),position:()=>m.last,save:()=>m.save(),load:v=>m.load(v),resolve:text=>withSpeaker(withRuby(m.match(text)),og.who)};}
+   const panels=rtIndex.engine==='artemis'&&rtIndex.roles?scenes.ENGINES.artemis.choicePanels(rt,ja,rtIndex.roles):null;
+   const artemis=panels?{
+    artemisIndex:state.runtime.index,
+    artemisOriginalIndex:state.original.index,
+    artemisChoices:packet=>panels(packet,m.last)
+   }:{};
+   return {kind:'original',...artemis,...sourceColorLookup(og),resolveJapanese:choice(ja,m.rt,undefined,undefined,aliases),resolveChoice:choice(ja,m.rt,roles,og.roles,aliases),hasLocalPairs:()=>ja.some((line,i)=>japaneseLine(line)&&localTranslation(m.rt[i])),position:()=>m.last,save:()=>m.save(),load:v=>m.load(v),resolve:text=>withColor(withSpeaker(withRuby(m.match(text)),who),colors)};}
   const patched=state.patchStatus==='ready'&&state.patch?.index&&patchCurrent(state);
   if(!patched&&state.status!=='native-japanese')return null;
   // The Japanese game, with an imported patch or with none: the line stays Japanese; the patch's line at the same place is
   // its translation, and a line the patch leaves as it is (or every line, without a patch) takes the filled translation.
-  const rtIndex=readIndex(state.runtime.index),rt=rtIndex.lines,m=new Matcher(rt,patched?readIndex(state.patch.index).lines:rt),fill=fillStore(root,id,scenes.ENGINES[state.runtime.engine]?.live?'live':state.runtime.sha256);
+  const [rt,pair]=displayPair(rtIndex,patched?readIndex(state.patch.index):rtIndex),aliases=identityAliases(rtIndex,rt);
+  const m=new Matcher(rt,pair,prepare,aliases),fill=fillStore(root,id,scenes.ENGINES[state.runtime.engine]?.live?'live':state.runtime.sha256);
   // The script's own ruby for the matched lines (KiriKiri Z scene files): game readings come before dictionary ones.
-  const readings=Array.isArray(rtIndex.ruby)?rtIndex.ruby:null,withRuby=r=>{if(!readings||!Array.isArray(r.indices))return r;const pairs=r.indices.flatMap(i=>Array.isArray(readings[i])?readings[i]:[]);return pairs.length?{...r,ruby:pairs}:r;};
-  const untranslated=i=>!patched||rtIndex.roles?.[i]==='i'||!sampler.translated(inlineTags(m.og[i]),inlineTags(rt[i]));
+  const roles=displayMetadata(rtIndex,rtIndex.roles,'?');
+  const readings=Array.isArray(rtIndex.ruby)?displayMetadata(rtIndex,rtIndex.ruby,null):null,withRuby=r=>{if(!readings||!Array.isArray(r.indices))return r;const pairs=r.indices.flatMap(i=>Array.isArray(readings[i])?readings[i]:[]);return pairs.length?{...r,ruby:pairs}:r;};
+  const who=displaySpeakers(rtIndex),colors=displayColors(rtIndex);
+  const untranslated=i=>!patched||roles?.[i]==='i'||!sampler.translated(inlineTags(m.og[i]),inlineTags(rt[i]));
   /* E358: an engine that draws from a fixed glyph set (HuneX bitmap fonts) says which characters it has. drawable(text) is
      null when unknown; tableDrawable() is false when the game cannot draw its own translation table (WoH in Japanese draws
      4.9 % of the official Chinese lines in full), so the game is not asked to draw translations it would leave with holes. */
@@ -972,25 +1272,26 @@ function staticProvider(root,executable,opts={}){
   /* 2026-11-13 the same script in the game's other languages (scene engines with parallel tables): a captured line in one
      of them gives back its Japanese line; built on first use, never when the engine has none */
   let foreignMap,foreignSeqFn;const foreign=(text,opt)=>{if(foreignMap===undefined){foreignMap=null;try{const f=scenes.ENGINES[state.runtime.engine]?.foreign;if(f){const map=f(path.dirname(String(executable)));if(map&&map.size)foreignMap=map;}}catch{}}if(!foreignMap)return '';const k=foreignKey(text),hit=foreignMap.get(k);if(opt?.fuzzy)return (foreignSeqFn||(foreignSeqFn=foreignSeq(foreignMap)))(text);if(hit||!opt?.prefix||k.length<40)return hit||'';/* a truncated stream sample (thread list keeps 110 chars): the one line it starts */let one='';for(const [key,ja] of foreignMap)if(key.startsWith(k)){if(one&&one!==ja)return '';one=ja;}return one;};
-  /* position(): the script line read last (core/hook-native.cjs keeps a repeated line's answer only while it is there) */const api={kind:'patch',patch:!!patched,hasLocalPairs:()=>!!patched&&rt.some((ja,i)=>japaneseLine(ja)&&!untranslated(i)&&localTranslation(m.og[i])),fill,drawable,tableDrawable,position:()=>m.last,save:()=>m.save(),load:v=>m.load(v),flowLayout,flowGame,foreign,ocrSuffix:text=>m.ocrSuffix(text),near:text=>{const i=m.near(text);return i>=0?inlineTags(rt[i]):'';},
+  /* position(): the script line read last (core/hook-native.cjs keeps a repeated line's answer only while it is there) */const api={kind:'patch',...sourceColorLookup(rtIndex),patch:!!patched,hasLocalPairs:()=>!!patched&&rt.some((ja,i)=>japaneseLine(ja)&&!untranslated(i)&&localTranslation(m.og[i])),fill,drawable,tableDrawable,position:()=>m.last,save:()=>m.save(),load:v=>m.load(v),flowLayout,flowGame,foreign,ocrSuffix:text=>m.ocrSuffix(text),near:text=>{const i=m.near(text);return i>=0?inlineTags(rt[i]):'';},
    translationIndex:{runtime:state.runtime.sha256,patch:patchCurrent(state)?state.patch.sha256:null},
    // A live hook burst can identify controls before OCR has measured the native glyphs.
    // Only an exact body anchor followed by the whole recorded choice group qualifies.
    choiceGroupAfter(body,options){
-    if(!rtIndex.roles||!body||!Array.isArray(options)||options.length<2)return null;
+    if(!roles||!body||!Array.isArray(options)||options.length<2)return null;
+    body=prepare(body);
     const key=matchKey(body);
-    const anchors=(m.heads.get(key.slice(0,4))||[]).filter(i=>rtIndex.roles[i]==='b'&&norm(rt[i])===norm(body));
+    const anchors=(m.heads.get(key.slice(0,4))||[]).filter(i=>roles[i]==='b'&&norm(rt[i])===norm(body));
     const anchor=anchors.includes(m.last)?m.last:anchors.length===1?anchors[0]:-1;
     if(anchor<0)return null;
     let i=anchor+1;
-    while(i<rt.length&&!rt[i]&&rtIndex.roles[i]==='?')i++;
+    while(i<rt.length&&!rt[i]&&roles[i]==='?')i++;
     const group=[];
-    while(rtIndex.roles[i]==='c')group.push(rt[i++]);
-    const live=new Set(options);
+    while(roles[i]==='c')group.push(rt[i++]);
+    const live=new Set(options.map(prepare));
     return group.length===options.length&&new Set(group).size===group.length&&group.every(text=>live.has(text))?group:null;
    },
-   matchedBody:text=>rtIndex.roles?.[m.last]==='b'&&norm(rt[m.last])===norm(text),
-   resolveChoice:require('./script-translation-quality.cjs').choiceLookup(rt,patched?m.og:[],rtIndex.roles),pageParts:text=>m.pageParts(text),pageNext:(previous,text)=>m.pageNext(previous,text),pageBetween:(previous,packet,next)=>m.pageBetween(previous,packet,next),resolve:text=>withSpeaker(withRuby(resolveLine(text)),rtIndex.who)};
+   matchedBody:text=>roles?.[m.last]==='b'&&norm(rt[m.last])===norm(prepare(text)),
+   resolveChoice:choice(rt,patched?m.og:[],roles,rtIndex.roles,aliases),pageParts:text=>m.pageParts(text),pageNext:(previous,text)=>m.pageNext(previous,text),pageBetween:(previous,packet,next)=>m.pageBetween(previous,packet,next),resolve:text=>withColor(withSpeaker(withRuby(resolveLine(text)),who),colors)};
   if(state.runtime.engine==='nitro-pak'&&require('../core/saya-page-ocr.cjs').legacyExe(path.basename(executable))){
    let lookup;
    api.sayaPageLine=(text,mode)=>(lookup??=require('../core/saya-page-ocr.cjs').scriptLookup(rt))(text,mode);
@@ -1005,9 +1306,11 @@ function staticProvider(root,executable,opts={}){
     return {...r,translation:r.japanese,japanese:undefined,source:'local-script'};}
   return {...api,
    // The next lines after the reading position that still need a translation, each with the lines before it as context.
-   upcoming(count=8){if(m.last<0)return [];const out=[];
+   /* 2026-11-29 long context: up to `lines` earlier script lines (the translation setting), each with its place in the script (at,
+      contextAt), so the translator's window opens on the same script lines for every line of a stretch */
+   upcoming(count=8,lines=4){if(m.last<0)return [];const out=[];const want=Math.max(1,Math.min(80,Math.round(Number(lines))||4));
     for(let i=m.last+1;i<rt.length&&i<=m.last+200&&out.length<count;i++){const t=rt[i];if(!t||!prose(t)||!japaneseLine(t)||!untranslated(i)||fill.has(t))continue;
-     const context=[];for(let k=i-1;k>=0&&k>=i-12&&context.length<4;k--)if(rt[k]&&prose(rt[k]))context.unshift(rt[k]);out.push({text:t,context});}
+     const context=[],contextAt=[];for(let k=i-1;k>=0&&k>=i-3*want-8&&context.length<want;k--)if(rt[k]&&prose(rt[k])){context.unshift(rt[k]);contextAt.unshift(k);}out.push({text:t,at:i,context,contextAt});}
     return out;}};
  }catch{return null;}
 }
@@ -1043,4 +1346,4 @@ function localPairs(root,db,id){
  if(embedded.manifest(dir))return {hasPairs:embedded.provider(dir)?.hasLocalPairs?.()===true,embedded:true};
  return {hasPairs:staticProvider(root,executable,{id:String(id)})?.hasLocalPairs?.()===true,embedded:false};
 }
-module.exports={scriptRuby,contributionScript,backupOriginal,locateBackup,_fillStore:fillStore,providerKey,foreignKey,foreignNear,foreignSeq,scriptPairs,brief,autoPatchLater,autoPatch,buildPatch,collect,nearbyPatchSources,patchHint,importPatch,importPatchSource,clearPatch,locate,readScript,ADAPTERS,readAin,_ain:{mtXor,inflateAin},align,Matcher,importOriginal,status,setMode,provider,localPairs,scanRunning,japaneseLine,chineseOnly,norm,discover,findCandidates};
+module.exports={scriptRuby,scriptIndexFile,readIndex,SCHEMA,contributionScript,backupOriginal,locateBackup,_fillStore:fillStore,providerKey,foreignKey,foreignNear,foreignSeq,scriptPairs,brief,autoPatchLater,autoPatch,buildPatch,collect,nearbyPatchSources,patchHint,importPatch,importPatchSource,clearPatch,locate,readScript,ADAPTERS,readAin,_ain:{mtXor,inflateAin},align,Matcher,importOriginal,status,setMode,provider,localPairs,scanRunning,japaneseLine,chineseOnly,norm,discover,findCandidates};

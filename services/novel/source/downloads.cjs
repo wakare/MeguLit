@@ -3,13 +3,14 @@
 
 const { openStore } = require('../../store.cjs');
 const { schedule } = require('../online.cjs');
+const { sourceFile } = require('../library.cjs');
 const bookSite = require('./book-site.cjs');
 
 const tasks = new Map();
 const terminal = new Set(['done', 'failed']);
 const busy = root => [...tasks].some(([key, task]) => key.startsWith(root + '\0') && !terminal.has(task.phase));
 const keyFor = (request, root) => {
-  const config = bookSite.readConfig(root);
+  const config = bookSite.configForOrigin(root, request.origin);
   const { id, hash } = bookSite.bookRef(request, config);
   return [root, config.origin, id, hash].join('\0');
 };
@@ -17,9 +18,13 @@ const keyFor = (request, root) => {
 function status(request, { root, db }) {
   const key = keyFor(request, root);
   const task = tasks.get(key);
-  if (task?.phase === 'done' && !db.prepare("SELECT 1 FROM novels WHERE id=? AND status='active'").get(task.bookId)) {
-    tasks.delete(key);
-    return { phase: 'idle' };
+  if (task?.phase === 'done') {
+    try { sourceFile(db, root, task.bookId); }
+    catch (error) {
+      if (!['NOVEL_NOT_FOUND', 'NOVEL_LOCAL_FILE_MISSING'].includes(error.message)) throw error;
+      tasks.delete(key);
+      return { phase: 'idle' };
+    }
   }
   return task ? { ...task } : { phase: 'idle' };
 }

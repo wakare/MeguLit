@@ -77,14 +77,17 @@ test('the synopsis selector preserves the active source during async updates, na
     const api=async action=>{
      if(action==='game_detail')return {...initial,game:{title:'Game',available:true},info:{},counts:{sessions:0},sessions:[],reception:{reviews:[]}};
      if(action==='game_enrich')return new Promise(resolve=>{window.complete=resolve;});
+     if(action==='reader_status')return {hookPermission:window.hookPermission};
      return other[action]??null;
     };
     window.dispose=await renderGamePage({main:document.querySelector('main'),locale,id:'g',api,esc:String,icon:empty,cover:()=>'',number:String,datetime:String,relativeTime:()=>'',isCurrent:()=>true,
      onBack:empty,onRemove:empty,onEdit:empty,onLaunch:empty,toast:empty});
    };
+   /* the picker is the shared select control: open it and choose the entry, as a user does */
    window.selectSource=value=>{
-    const select=document.querySelector('[data-synopsis-source]');
-    select.focus();select.value=value;select.dispatchEvent(new Event('change',{bubbles:true}));
+    const select=document.querySelector('[data-synopsis-source]'),index=[...select.options].findIndex(option=>option.value===value);
+    document.querySelector('.synopsis-actions .select-trigger').click();
+    document.querySelectorAll('.select-popup [role=option]')[index].click();
    };
    window.snapshot=()=>{
     const select=document.querySelector('[data-synopsis-source]');
@@ -100,12 +103,25 @@ test('the synopsis selector preserves the active source during async updates, na
    await page.evaluate(({locale,state})=>window.mount(locale,state),{locale,state:fixture(locale,1)});
    assert.deepEqual(await snapshot(),locale==='zh'?['moegirl','萌娘 1','萌娘百科 · CC BY-NC-SA 3.0']:['vndb','VNDB 1','VNDB']);
   }
+  const screenshots=process.env.MEGULIT_HOOK_PERMISSION_SCREENSHOTS;
+  if(screenshots)fs.writeFileSync(path.join(screenshots,'detail-before.png'),Buffer.from((await page.c.send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await page.evaluate(()=>{
+   window.hookPermission={gameId:'g',notice:{zh:'游戏可能以管理员权限运行，MeguLit 读不到文字。常见原因是 Steam 设置了「以管理员身份运行」。请取消后完全退出 Steam，再重开 Steam 和游戏。也可以右键 MeguLit → 属性 → 兼容性，勾选「以管理员身份运行此程序」'}};
+   window.dispatchEvent(new Event('megulit:hook-permission'));
+  });
+  await page.waitForFunction(()=>document.querySelector('[data-hook-permission]:not([hidden])')?.textContent.includes('重开 Steam 和游戏'));
+  if(screenshots)fs.writeFileSync(path.join(screenshots,'detail-after.png'),Buffer.from((await page.c.send('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await page.evaluate(()=>{
+   window.hookPermission.gameId='anotherGame';
+   window.dispatchEvent(new Event('megulit:hook-permission'));
+  });
+  await page.waitForFunction(()=>document.querySelector('[data-hook-permission]')?.hidden);
   await page.evaluate(()=>window.selectSource('vndb'));
   assert.deepEqual(await snapshot(),['vndb','VNDB 1','VNDB']);
   await page.evaluate(data=>window.complete(data),fixture('zh',2));
   await page.waitForFunction(()=>window.snapshot()[1]==='VNDB 2');
   assert.deepEqual(await snapshot(),['vndb','VNDB 2','VNDB']);
-  assert.equal(await page.evaluate(()=>document.activeElement.matches('[data-synopsis-source]')),true);
+  assert.equal(await page.evaluate(()=>document.activeElement.matches('.synopsis-actions .select-trigger')),true);
 
   await page.evaluate(()=>{
    document.querySelector('[data-detail-tab="sessions"]').click();
@@ -126,7 +142,7 @@ test('the synopsis selector preserves the active source during async updates, na
    await page.c.send('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
    assert.equal(await page.evaluate(()=>{
     const panel=document.querySelector('.synopsis-panel').getBoundingClientRect();
-    return [...document.querySelectorAll('.synopsis-panel select,.synopsis-panel [data-refresh]')].every(node=>{
+    return [...document.querySelectorAll('.synopsis-panel .select-control,.synopsis-panel [data-refresh]')].every(node=>{
      const r=node.getBoundingClientRect();return r.width>0&&r.left>=panel.left&&r.right<=panel.right;
     });
    }),true);

@@ -12,6 +12,14 @@
 #include <string>
 #include <vector>
 static std::string Got;
+static SRWLOCK ReportLock = SRWLOCK_INIT;
+static HANDLE D2dStatus;
+static std::string Reports() {
+ AcquireSRWLockShared(&ReportLock);
+ std::string copy = Got;
+ ReleaseSRWLockShared(&ReportLock);
+ return copy;
+}
 static HANDLE Ctl = INVALID_HANDLE_VALUE;
 static int Failed = 0;
 static void Check(bool ok, const char *what) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) Failed++; }
@@ -19,7 +27,14 @@ DWORD WINAPI Listen(void *) {
  wchar_t name[64]; swprintf_s(name, L"\\\\.\\pipe\\MeguLitFont-%lu", GetCurrentProcessId());
  HANDLE p = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE, 1, 0, 65536, 0, NULL);
  if (p == INVALID_HANDLE_VALUE || !ConnectNamedPipe(p, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return 1;
- char buf[4096]; DWORD n; while (ReadFile(p, buf, sizeof buf, &n, NULL) && n) Got.append(buf, n);
+ char buf[4096]; DWORD n;
+ while (ReadFile(p, buf, sizeof buf, &n, NULL) && n) {
+  AcquireSRWLockExclusive(&ReportLock);
+  Got.append(buf, n);
+  if (Got.find("ToMe_FONT status d2d1 hooked text") != std::string::npos ||
+      Got.find("ToMe_FONT status d2d1 not hooked") != std::string::npos) SetEvent(D2dStatus);
+  ReleaseSRWLockExclusive(&ReportLock);
+ }
  return 0;
 }
 static void Push(const char *utf8) { std::string l = std::string(utf8) + "\n"; DWORD done = 0; WriteFile(Ctl, l.data(), (DWORD)l.size(), &done, NULL); Sleep(150); }
@@ -41,10 +56,12 @@ static bool Collapsed(const std::vector<BYTE> &b) {
  return any;
 }
 int wmain(int argc, wchar_t **argv) {
- if (argc < 2) return 2;
+ const bool testUnavailable = argc == 3 && wcscmp(argv[2], L"--check-unavailable-d2d") == 0;
+ if (argc != 2 && !testUnavailable) return 2;
  // gdiplus, dwrite and d2d1 are loaded first, as in a game that uses them: the probe hooks them on its next pass.
  ULONG_PTR token; Gdiplus::GdiplusStartupInput in; Gdiplus::GdiplusStartup(&token, &in, NULL);
  ID2D1Factory *d2 = NULL; D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2); IDWriteFactory *dw = NULL; DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown **)&dw);
+ D2dStatus = CreateEventW(NULL, TRUE, FALSE, NULL);
  CreateThread(NULL, 0, Listen, NULL, 0, NULL);
  wchar_t name[64]; swprintf_s(name, L"\\\\.\\pipe\\MeguLitFontCtl-%lu", GetCurrentProcessId());
  Ctl = CreateNamedPipeW(name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE, 1, 65536, 0, 0, NULL);
@@ -54,15 +71,24 @@ int wmain(int argc, wchar_t **argv) {
  Check(version >= 2 && GetProcAddress(dll, "MeguLitFontVersionTag"), "exports MeguLitFontVersion >= 2 (glyph hide)"); printf("version %lu\n", version);
  if (!version) { printf("FAIL old DLL\n"); return 5; }
  if (!ConnectNamedPipe(Ctl, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) { printf("control pipe not connected\n"); return 4; }
- Sleep(1500); // late hooks (GDI+, DirectWrite, Direct2D) run once a second
  BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB};
  Dc = CreateCompatibleDC(NULL); Bmp = CreateDIBSection(Dc, &bi, DIB_RGB_COLORS, (void **)&Bits, NULL, 0); SelectObject(Dc, Bmp);
  bool japanese = false;
- for (const wchar_t *f : {L"MS Gothic", L"Yu Gothic", L"Meiryo", L"MS Mincho"}) {
+ for (const wchar_t *f : {L"MS Gothic", L"Yu Gothic", L"Meiryo", L"MS Mincho", L"IPAGothic"}) {
   HFONT probe = CreateFontW(-28, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, f); HGDIOBJ old = SelectObject(Dc, probe); wchar_t got[64] = {}; GetTextFaceW(Dc, 64, got); WORD gi = 0xffff; GetGlyphIndicesW(Dc, L"猫", 1, &gi, GGI_MARK_NONEXISTING_GLYPHS); SelectObject(Dc, old); DeleteObject(probe);
   if (!_wcsicmp(got, f) && gi != 0xffff) { Face = f; japanese = true; break; } }
  if (!japanese) { printf("SKIP drawing checks: no Japanese font on this machine\n"); printf(Failed ? "FAIL %d\n" : "PASS\n", Failed); return Failed ? 1 : 0; }
  printf("font %ls\n", Face);
+ // Connecting the control pipe only establishes GDI readiness. The probe
+ // reports the Direct2D result after applying the later graphics hooks.
+ const DWORD ready = WaitForSingleObject(D2dStatus, 30000);
+ const std::string setup = Reports();
+ const bool d2dHooked = setup.find("ToMe_FONT status d2d1 hooked text") != std::string::npos;
+ const bool d2dUnavailable = setup.find("ToMe_FONT status d2d1 not hooked") != std::string::npos;
+ if (ready != WAIT_OBJECT_0 || (!d2dHooked && !(testUnavailable && d2dUnavailable))) {
+  printf("%sFAIL Direct2D text hook was not ready before drawing\n", Reports().c_str());
+  return 1;
+ }
  HFONT dialogue = CreateFontW(-28, 0, 0, 0, 400, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, Face);
  HFONT menu = CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, Face);
  SetBkMode(Dc, TRANSPARENT); SetTextColor(Dc, 0);
@@ -104,16 +130,47 @@ int wmain(int argc, wchar_t **argv) {
   DllExports::GdipDeleteBrush(brush); DllExports::GdipDeleteFont(font); DllExports::GdipDeleteFontFamily(fam); DllExports::GdipDeleteGraphics(g); }
 
  { D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
-  ID2D1DCRenderTarget *rt = NULL; d2->CreateDCRenderTarget(&props, &rt); RECT r = {0, 0, W, H}; IDWriteTextFormat *format = NULL; dw->CreateTextFormat(Face, NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 28, L"ja-jp", &format);
+  ID2D1DCRenderTarget *rt = NULL; if (d2) d2->CreateDCRenderTarget(&props, &rt);
+  RECT r = {0, 0, W, H}; IDWriteTextFormat *format = NULL;
+  if (dw) dw->CreateTextFormat(Face, NULL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 28, L"ja-jp", &format);
   ID2D1SolidColorBrush *brush = NULL; D2D1_RECT_F box = D2D1::RectF(0, 0, (FLOAT)W, (FLOAT)H);
-  auto draw = [&](const wchar_t *text, bool layout) { Clear(); rt->BindDC(Dc, &r); rt->BeginDraw(); if (!brush) rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &brush);
-   if (layout) { IDWriteTextLayout *l = NULL; dw->CreateTextLayout(text, (UINT32)wcslen(text), format, (FLOAT)W, (FLOAT)H, &l); rt->DrawTextLayout(D2D1::Point2F(0, 0), l, brush); rt->EndDraw(); l->Release(); }
-   else { rt->DrawText(text, (UINT32)wcslen(text), format, box, brush); rt->EndDraw(); } return Ink(); };
-  Check(draw(line, false) == 0, "ID2D1RenderTarget::DrawText of the line: not drawn");
-  Check(draw(L"セーブ　ロード", false) > 50, "ID2D1RenderTarget::DrawText of a menu string: drawn");
-  Check(draw(line, true) == 0, "ID2D1RenderTarget::DrawTextLayout of the line: not drawn");
-  Check(draw(L"セーブ　ロード", true) > 50, "ID2D1RenderTarget::DrawTextLayout of a menu string: drawn");
-  if (brush) brush->Release(); format->Release(); rt->Release(); }
+  auto draw = [&](const wchar_t *text, bool layout) {
+   if (!rt || !format || FAILED(rt->BindDC(Dc, &r))) return -1;
+   rt->BeginDraw();
+   // Wine presents a separate DXGI surface to the DC at EndDraw. Clear the
+   // render target itself so a previous menu cannot count as dialogue ink.
+   rt->Clear(D2D1::ColorF(D2D1::ColorF::White));
+   if (!brush && FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &brush))) { rt->EndDraw(); return -1; }
+   if (text && layout) {
+    IDWriteTextLayout *l = NULL;
+    if (FAILED(dw->CreateTextLayout(text, (UINT32)wcslen(text), format, (FLOAT)W, (FLOAT)H, &l))) { rt->EndDraw(); return -1; }
+    rt->DrawTextLayout(D2D1::Point2F(0, 0), l, brush);
+    l->Release();
+   } else if (text) rt->DrawText(text, (UINT32)wcslen(text), format, box, brush);
+   if (FAILED(rt->EndDraw())) return -1;
+   int ink = Ink();
+   printf("Direct2D %s ink=%d\n", !text ? "blank" : layout ? "layout" : "text", ink);
+   return ink;
+  };
+  if (d2dHooked) {
+   Check(draw(NULL, false) == 0, "empty Direct2D target: no ink");
+   Check(draw(line, false) == 0, "ID2D1RenderTarget::DrawText of the line: not drawn");
+   Check(draw(L"セーブ　ロード", false) > 50, "ID2D1RenderTarget::DrawText of a menu string: drawn");
+   Check(draw(line, true) == 0, "ID2D1RenderTarget::DrawTextLayout of the line: not drawn");
+   Check(draw(L"セーブ　ロード", true) > 50, "ID2D1RenderTarget::DrawTextLayout of a menu string: drawn");
+  }
+  Push("OFF");
+  if (d2dHooked || (rt && format)) {
+   Check(draw(NULL, false) == 0, "after OFF: empty Direct2D target is white");
+   Check(draw(line, false) > 50 && draw(line, true) > 50, "after OFF: Direct2D text and layout visible");
+   if (!d2dHooked) Check(draw(L"セーブ　ロード", true) > 50, "read-only fallback: Direct2D menu stays visible");
+  }
+  if (!d2dHooked) {
+   printf("DEGRADED Direct2D hide unavailable; Direct2D drawing target %s\n", rt && format ? "available" : "unavailable");
+   Clear(); TextOutW(Dc, 0, 10, L"セーブ　ロード", 7);
+   Check(Ink() > 50, "read-only fallback: GDI menu stays visible");
+  }
+  if (brush) brush->Release(); if (format) format->Release(); if (rt) rt->Release(); }
 
  Push("OFF");
  Check(AnyBits(Glyph(L'猫', GGO_GRAY8_BITMAP)), "after OFF: the line's glyph is drawn again");
@@ -125,9 +182,10 @@ int wmain(int argc, wchar_t **argv) {
  Push("LINE 何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。");
  Check(!AnyBits(Glyph(L'何', GGO_GRAY8_BITMAP)), "FONT seed: the very first glyph of a line is blank");
  Sleep(1500);
- printf("%s", Got.c_str());
- Check(Got.find("ToMe_GLYPHHIDE hit path=ggo size=28") != std::string::npos, "first hidden glyph reported");
- Check(Got.find("ToMe_GLYPHHIDE ready version=") != std::string::npos, "control connection answered with the version");
- Check(Got.find("ToMe_FONT status d2d1 hooked text") != std::string::npos && Got.find("layout") != std::string::npos, "Direct2D and DirectWrite layout hooks installed");
+ const std::string reports = Reports();
+ printf("%s", reports.c_str());
+ Check(reports.find("ToMe_GLYPHHIDE hit path=ggo size=28") != std::string::npos, "first hidden glyph reported");
+ Check(reports.find("ToMe_GLYPHHIDE ready version=") != std::string::npos, "control connection answered with the version");
+ if (d2dHooked) Check(reports.find("layout") != std::string::npos, "Direct2D and DirectWrite layout hooks installed");
  printf(Failed ? "FAIL %d\n" : "PASS\n", Failed); return Failed ? 1 : 0;
 }

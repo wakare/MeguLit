@@ -1,9 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { pourIntoSlot } from './novel-flow-liquid.js';
 
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const shelfMotionPreference = matchMedia('(prefers-reduced-motion: reduce)');
+export const reducedMotion = () => shelfMotionPreference.matches;
 
-function readingDuration(seconds, locale, w) {
+const coverSources = new WeakMap();
+const coverParts = new Map();
+
+/* 没有封面的书用的封面：布面精装的样子，烫金的竖排书名和作者、一圈细金框，底色按书名固定在六种里取一种
+   （同一本书每次都是同一个颜色）。合集的书脊不写书名（书名在卡片下面）。样式在 novel.css 的 .nv-spine。 */
+export function plainCover(book, esc, classes = '') {
+  /* FNV-1a：短书名之间也散得开，一架书不至于大半同色 */
+  let hash = 2166136261;
+  for (const ch of String(book.title || '')) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0;
+  const title = book.collection ? '' : `<span>${esc(book.title)}</span>`;
+  const author = !book.collection && book.author ? `<small>${esc(book.author)}</small>` : '';
+  const length = [...String(book.title || '')].length, long = length > 11 ? 2 : length > 7 ? 1 : 0;
+  return `<span class="nv-spine${classes ? ' ' + classes : ''}" data-tone="${(hash >>> 7) % 6}"${long ? ` data-long="${long}"` : ''}>${title}${author}</span>`;
+}
+
+export function novelCoverSource(image) {
+  return image ? coverSources.get(image) || image.getAttribute('src') || '' : '';
+}
+
+function cropCover(image, x, width) {
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 720 / image.naturalHeight);
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(image, x, 0, width, image.naturalHeight, 0, 0, canvas.width, canvas.height);
+  return { canvas, context };
+}
+
+function splitCover(image) {
+  const { naturalWidth: width, naturalHeight: height } = image;
+  const spineWidth = Math.round(Math.max(width * .05, Math.min(width * .15, width - 1.4 * height)));
+  const panelWidth = Math.floor((width - spineWidth) / 2);
+  const back = cropCover(image, 0, panelWidth);
+  const spine = cropCover(image, panelWidth, spineWidth);
+  const front = cropCover(image, panelWidth + spineWidth, width - panelWidth - spineWidth);
+  const { canvas, context } = spine;
+  const pixels = context.getImageData(Math.floor(canvas.width * .25), Math.floor(canvas.height * .84),
+    Math.max(1, Math.floor(canvas.width * .5)), Math.max(1, Math.floor(canvas.height * .10))).data;
+  const linear = value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  let luminance = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    luminance += .2126 * linear(pixels[i] / 255) + .7152 * linear(pixels[i + 1] / 255) + .0722 * linear(pixels[i + 2] / 255);
+  }
+  const data = part => part.canvas.toDataURL('image/webp', .93);
+  return { front: data(front), spine: data(spine), back: data(back), ink: luminance / (pixels.length / 4) > .179 ? '#000' : '#fff' };
+}
+
+export function bindNovelCover(image, volume, source = novelCoverSource(image)) {
+  if (!image || !source) return;
+  coverSources.set(image, source);
+  const apply = parts => {
+    if (parts.front && image.getAttribute('src') !== parts.front) image.src = parts.front;
+    if (!volume || !parts.spine) return;
+    volume.dataset.nvWrapCover = '';
+    volume.style.setProperty('--nv-wrap-spine', `url("${parts.spine}")`);
+    volume.style.setProperty('--nv-wrap-back', `url("${parts.back}")`);
+    volume.style.setProperty('--nv-wrap-ink', parts.ink);
+  };
+  if (coverParts.has(source)) { apply(coverParts.get(source)); return; }
+  const prepare = () => {
+    if (coverSources.get(image) !== source || image.getAttribute('src') !== source || !image.naturalWidth) return;
+    // A wrap cover is two portrait panels and a spine, about 1.4–1.6 wide per unit of height. Square-ish and 16:9 images are
+    // ordinary landscape covers (web thumbnails, a spread used as the cover) and stay whole.
+    const ratio = image.naturalWidth / image.naturalHeight;
+    if (ratio < 1.3 || ratio > 1.72) return;
+    let parts;
+    try { parts = coverParts.get(source) || splitCover(image); }
+    catch { return; /* The original image stays visible if canvas access is denied. */ }
+    coverParts.set(source, parts);
+    if (coverParts.size > 48) coverParts.delete(coverParts.keys().next().value);
+    apply(parts);
+  };
+  if (image.complete && image.naturalWidth) prepare();
+  else image.addEventListener('load', prepare, { once: true });
+}
+
+export function readingDuration(seconds, locale, w) {
   if (!seconds) return w.unreadTime;
   const parts = [['hour', Math.floor(seconds / 3600)], ['minute', Math.floor(seconds / 60) % 60]];
   if (seconds < 60) parts.push(['second', seconds]);
@@ -13,6 +91,7 @@ function readingDuration(seconds, locale, w) {
 
 function bookExtent(book, w) {
   if (book.format === 'pdf') return 'PDF';
+  if (book.format === 'web') return [w.webExtent(book.chapterCount), book.languages?.toUpperCase()].filter(Boolean).join(' · ');
   return [w.chapters(book.chapterCount), w.chars(book.chars), book.languages?.toUpperCase()].filter(Boolean).join(' · ');
 }
 
@@ -46,7 +125,7 @@ export function createCoverPreview(page, { api, esc, w, locale, isCurrent }) {
   }
 
   async function open(book, anchor) {
-    if (current?.anchor === anchor || !isCurrent() || !anchor.isConnected) return;
+    if (book.collection || current?.anchor === anchor || !isCurrent() || !anchor.isConnected) return;
     close();
     const state = { anchor, events: new AbortController() };
     state.observer = new MutationObserver(() => { if (!anchor.isConnected) close(); });
@@ -57,13 +136,13 @@ export function createCoverPreview(page, { api, esc, w, locale, isCurrent }) {
     panel.innerHTML = `
       ${cover ? `<img class="nv-preview-backdrop" src="${esc(cover)}" alt="">` : ''}
       <div class="nv-preview-copy"><h2>${esc(book.title)}</h2><p>${esc(book.author || w.noAuthor)}</p></div>
-      <div class="nv-preview-art">${cover ? `<img src="${esc(cover)}" alt="">` : `<span class="nv-spine"><span>${esc(book.title)}</span></span>`}</div>
+      <div class="nv-preview-art">${cover ? `<img src="${esc(cover)}" alt="">` : plainCover(book, esc)}</div>
       <div class="nv-preview-copy nv-preview-facts">
         <p>${esc(bookExtent(book, w))}</p>
-        <p>${esc(w.progress(book.progress?.percent ?? 0))}</p>
-        <p>${esc(w.readingTime)} <span data-nv-time>…</span></p>
+        <p>${esc(w.progress(book.progress?.percent ?? 0))}</p><p>${esc(w.readingTime)} <span data-nv-time>…</span></p>
       </div>`;
     page.append(panel);
+    panel.querySelectorAll('img').forEach(image => bindNovelCover(image));
     panel.showPopover();
     position(anchor);
     const { signal } = state.events;
@@ -71,7 +150,7 @@ export function createCoverPreview(page, { api, esc, w, locale, isCurrent }) {
     addEventListener('scroll', dismissOnLayout, { capture: true, passive: true, signal });
     addEventListener('resize', close, { signal });
     addEventListener('blur', close, { signal });
-
+    shelfMotionPreference.addEventListener('change', close, { signal });
     let preview;
     try { preview = await api('novel_detail', { id: book.id, preview: true }); } catch {
       if (valid()) panel.querySelector('[data-nv-time]').textContent = '—';
@@ -99,6 +178,7 @@ export function createCoverPreview(page, { api, esc, w, locale, isCurrent }) {
           img.src = `data:${result.mime};base64,${result.data}`;
         }
         await img.decode();
+        if (!file) bindNovelCover(img);
         if (!valid() || reducedMotion()) return;
         const old = art.firstElementChild;
         art.append(img);
@@ -133,7 +213,7 @@ export function applyShelfFlowSettings(flow, settings) {
 }
 
 export function liftCoverForDetail(source) {
-  if (!source?.naturalWidth) return null;
+  if (!source?.naturalWidth || reducedMotion()) return null;
   const rect = source.getBoundingClientRect();
   if (!rect.width || !rect.height) return null;
   const matrix = new DOMMatrix(getComputedStyle(source).transform);
@@ -162,7 +242,7 @@ export function liftCoverForDetail(source) {
     target?.style.removeProperty('visibility');
   }
   async function land(destination) {
-    if (!destination) { remove(); return; }
+    if (!destination || reducedMotion()) { remove(); return; }
     target = destination;
     const end = target.getBoundingClientRect();
     target.style.visibility = 'hidden';
@@ -170,6 +250,7 @@ export function liftCoverForDetail(source) {
       { duration: 390, easing: 'cubic-bezier(.24,.78,.23,1)', fill: 'forwards' });
     addEventListener('resize', remove, { signal: events.signal });
     addEventListener('scroll', remove, { capture: true, passive: true, signal: events.signal });
+    shelfMotionPreference.addEventListener('change', remove, { signal: events.signal });
     await flight.finished.catch(() => {});
     remove();
   }
@@ -201,7 +282,7 @@ function createFlowFeature(flow, rail, { getBook, api, esc, w, locale, openBook 
 
   function open(card) {
     const book = getBook(card.dataset.nvBook);
-    if (!book || current?.card === card) return;
+    if (!book || book.collection || current?.card === card) return;
     const node = document.createElement('div');
     node.className = 'nv-flow-feature';
     const motion = document.createElement('div');
@@ -217,6 +298,7 @@ function createFlowFeature(flow, rail, { getBook, api, esc, w, locale, openBook 
     if (art) {
       art.className = 'nv-flow-art';
       art.removeAttribute('loading');
+      bindNovelCover(art, volume, book.cover);
       node.dataset.hasArt = '';
     }
 
@@ -245,7 +327,7 @@ function createFlowFeature(flow, rail, { getBook, api, esc, w, locale, openBook 
     node.dataset.open = '';
     node.onclick = () => { if (current === feature) openBook(card); };
     const time = face.querySelector('[data-nv-time]');
-    api('novel_detail', { id: book.id, preview: true }).then(data => {
+    if (time) api('novel_detail', { id: book.id, preview: true }).then(data => {
       if (current !== feature || !node.isConnected) return;
       time.textContent = readingDuration(data.seconds, locale, w);
       fit(feature);
@@ -299,12 +381,20 @@ function createFlowFeature(flow, rail, { getBook, api, esc, w, locale, openBook 
     if (!signal.aborted) remove(feature);
   }
 
-  function close(animate) {
+  function close(animate, forDrag = false) {
     const feature = current;
     if (!feature) return;
     current = null;
     clearTimeout(feature.idleTimer);
     delete flow.dataset.detail;
+    if (forDrag && !reducedMotion()) {
+      feature.node.dataset.returning = '';
+      returning.add(feature);
+      const fade = feature.node.animate([{ opacity: 1 }, { opacity: 0 }],
+        { duration: 145, easing: 'ease-out', fill: 'forwards' });
+      fade.finished.then(() => remove(feature), () => remove(feature));
+      return;
+    }
     if (!animate || reducedMotion()) { remove(feature); return; }
 
     const { node } = feature;
@@ -381,9 +471,10 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
   let slideLeft = 0;
   let lastSlideTime = 0;
   let drag;
+  let reordering = false;
 
   async function showTitle() {
-    const next = selected?.getAttribute('aria-label') ?? '';
+    const next = selected?.hasAttribute('data-nv-collection-card') ? '' : selected?.getAttribute('aria-label') ?? '';
     if (next === titleTarget) return;
     titleTarget = next;
     const previousOpacity = getComputedStyle(title).opacity;
@@ -427,7 +518,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
 
   function settle() {
     clearTimeout(scrollTimer);
-    if (slideFrame || drag?.active) return;
+    if (reordering || slideFrame || drag?.active) return;
     pending = null;
     syncScroll();
     showCurrent();
@@ -437,8 +528,9 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     showTitle();
     clearTimeout(dwellTimer);
     const card = selected;
+    if (!card || card.hasAttribute('data-nv-collection-card')) return;
     dwellTimer = setTimeout(() => {
-      if (card === selected && card?.isConnected && !pending && !drag?.active && !flow.inert) feature.open(card);
+      if (card === selected && card?.isConnected && !pending && !drag?.active && !reordering && !flow.inert) feature.open(card);
     }, 720);
   }
 
@@ -511,6 +603,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
 
   rail.addEventListener('scroll', () => {
     feature.update();
+    if (reordering) return;
     if (drag?.active) {
       syncScroll();
       showTitle();
@@ -523,7 +616,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     scrollTimer = setTimeout(settle, 150);
   }, { passive: true });
   rail.addEventListener('scrollend', () => {
-    if (slideFrame || drag?.active) return;
+    if (reordering || slideFrame || drag?.active) return;
     settle();
   });
   flow.addEventListener('nv-flow-layout', () => {
@@ -532,7 +625,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     alignToolbar(rail.firstElementChild);
   });
   main.addEventListener('pointermove', event => {
-    if (flow.inert || drag?.active) feature.untrack();
+    if (flow.inert || drag?.active || reordering) feature.untrack();
     else feature.track(event);
   }, { passive: true, signal });
   main.addEventListener('pointerleave', feature.untrack, { signal });
@@ -548,8 +641,15 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     alignToolbar(rail.firstElementChild);
   }, { signal });
   measureBounds();
+  shelfMotionPreference.addEventListener('change', () => {
+    if (!reducedMotion()) return;
+    titleAnimation?.cancel();
+    titleTarget = title.textContent;
+    feature.reset();
+    if (!reordering) center(pending || selected, false);
+  }, { signal });
   main.addEventListener('wheel', event => {
-    if (flow.inert || drag?.active || event.ctrlKey || event.defaultPrevented || !selected) return;
+    if (flow.inert || drag?.active || reordering || event.ctrlKey || event.defaultPrevented || !selected) return;
     const mode = event.deltaMode;
     const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY)
       * (mode === 1 ? 32 : mode === 2 ? rail.clientWidth : 1);
@@ -566,7 +666,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     center(direction > 0 ? selected.nextElementSibling : selected.previousElementSibling);
   }, { passive: false, signal });
   main.addEventListener('pointerdown', event => {
-    if (flow.inert || !selected || !event.isPrimary || event.button !== 0 ||
+    if (flow.inert || reordering || !selected || !event.isPrimary || event.button !== 0 ||
         event.target.closest('button, a, input, select, textarea, .nv-flow-feature')) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, active: false };
   }, { signal });
@@ -607,7 +707,7 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
   rail.onclick = event => {
     const card = event.target.closest('[data-nv-book]');
     if (!card) return;
-    if (card === selected) openBook(card);
+    if (card === selected || card.hasAttribute('data-nv-collection-card')) openBook(card);
     else center(card);
   };
   rail.onkeydown = event => {
@@ -633,5 +733,19 @@ export function bindShelfFlow(rail, { title, main, openBook, alignToolbar, getBo
     feature.reset();
   }
 
-  return { reset, destroy, artFor: feature.artFor, id: () => selected?.dataset.nvBook };
+  return {
+    reset, destroy, measure: measureBounds, artFor: feature.artFor, id: () => selected?.dataset.nvBook,
+    beginReorder() {
+      reordering = true;
+      stopSlide();
+      clearTimeout(dwellTimer);
+      clearTimeout(scrollTimer);
+      feature.untrack();
+      feature.close(false, true);
+    },
+    endReorder() {
+      reordering = false;
+      showCurrent();
+    }
+  };
 }

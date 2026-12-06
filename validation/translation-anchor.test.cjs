@@ -16,10 +16,10 @@ function anchored({ center = false, grows = false, y = 560, jpHeight = 40 } = {}
   const source = fs.readFileSync(path.join(root, 'web/reader/modules/text-place.js'), 'utf8');
   const pin = source.slice(source.indexOf('  function pin('), source.indexOf('  function release('));
   const setters = source.slice(source.indexOf('  function closeRows('), source.indexOf('\n', source.indexOf('  function set(')));
-  const classes = { add() {} };
+  const classes = { add() {}, contains: () => false };
   let height = 20;
   const rect = (top, h, left = 100, width = 600) => ({ top, bottom: top + h, left, right: left + width, width, height: h });
-  const win = { style: style(), classList: classes, getBoundingClientRect: () => rect(Number.parseFloat(win.style.top) || 0, jpHeight + height), querySelector: q => q === '.tomoyo-cn-row' ? row : null };
+  const win = { style: style(), classList: classes, getBoundingClientRect: () => rect(Number.parseFloat(win.style.top) || 0, jpHeight + height), querySelector: q => q === '.megulit-cn-row' ? row : null };
   const top = () => Number.parseFloat(win.style.top) || 0;
   const token = { closest: () => null, getBoundingClientRect: () => rect(top(), 30, 100, 30) };
   const sentence = { style: style(), querySelector: q => q === '.char-token' ? token : null, querySelectorAll: () => [token], getBoundingClientRect: () => rect(top(), jpHeight) };
@@ -27,7 +27,8 @@ function anchored({ center = false, grows = false, y = 560, jpHeight = 40 } = {}
     const size = Number.parseFloat(row.style.getPropertyValue('font-size')) || 24;
     const full = height * size / 24;
     const cap = Number.parseFloat(row.style.getPropertyValue('max-height'));
-    return rect(top() + jpHeight, Number.isFinite(cap) ? Math.min(cap, full) : full);
+    const dy = Number.parseFloat(row.style.getPropertyValue('translate').split(' ')[1]) || 0;
+    return rect(top() + jpHeight + dy, Number.isFinite(cap) ? Math.min(cap, full) : full);
   } };
   const anchor = [100, y]; anchor.center = center; anchor.size = 30;
   const context = vm.createContext({
@@ -43,8 +44,11 @@ function anchored({ center = false, grows = false, y = 560, jpHeight = 40 } = {}
   return { show(h) { height = h; context.invoke(win, sentence); return { jp: top(), jpHeight: sentence.getBoundingClientRect().height, cn: row.getBoundingClientRect(), cap: row.style.getPropertyValue('max-height'), scroll: row.style.getPropertyValue('overflow-y') }; } };
 }
 
+/* fork (wakare): the fork lifts the whole anchored line until a long translation is in sight (text-place.js, FORK.md), so the
+   Japanese does not stay on the game's place in these two upstream checks; validation/text-place-long-translation covers the fork's rule */
+const FORK_LIFT = 'fork (wakare): the anchored line is lifted for a long translation';
 for (const center of [false, true]) for (const grows of [false, true]) {
-  test(`real anchored pin keeps JP when CN arrives, center=${center}, old game flag=${grows}`, () => {
+  test(`real anchored pin keeps JP when CN arrives, center=${center}, old game flag=${grows}`, { skip: FORK_LIFT }, () => {
     const r = anchored({ center, grows });
     const pending = r.show(20), delivered = r.show(250), streaming = r.show(400), next = r.show(20);
     assert.equal(pending.jp, 560);
@@ -55,12 +59,12 @@ for (const center of [false, true]) for (const grows of [false, true]) {
   });
 }
 
-test('real anchored pin never turns less than one translation row into a tiny clipped strip', () => {
+test('real anchored pin puts the translation above the Japanese if less than one row fits below', { skip: FORK_LIFT }, () => {
   const r = anchored({ center: true, y: 670 });
   const pending = r.show(20), delivered = r.show(200);
   assert.equal(delivered.jp, pending.jp);
   assert.equal(delivered.cap, '');
-  assert.ok(delivered.cn.bottom > 720, 'this extreme viewport cannot show the entire translation');
+  assert.ok(delivered.cn.top >= 0 && delivered.cn.bottom < pending.jp, 'the translation is visible above the same Japanese glyph');
 });
 
 test('normal calibrated reader plan never shifts JP for a late or streaming translation', () => {

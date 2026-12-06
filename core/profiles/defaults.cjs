@@ -7,9 +7,37 @@
    the kernel first adds its key here with the old behaviour as default, then the one engine or game that needs it sets it.
    Arrays replace, they never merge: a game that sets choice.filters owns the whole list. */
 module.exports={
+ // Engines that poll a mouse device need the physical wheel over the game beside a lookup card.
+ input:{keepPhysicalWheelOutsideLookup:false},
+ diagnostics:{
+  gpuDrawProbe:true,
+ },
+ // Automatic Japanese line-height offsets from the reader's 1.95 em baseline.
+ layout:{
+  defaultLineOffset:-.55,
+  defaultRubyLineOffset:-.45,
+ },
  source:{
+  ocrDialogue:true,
+  scriptSemantics:false,
+  /* 2026-12-05 (ライムライト・レモネードジャム（聚光灯下的青柠恋曲）: 「お？　おかえり」→→走る／道／靴（男）【遅い】) sound captions that open with two
+     arrows and end in 【…】 are no line, alone or glued to one (core/line-once.js stripStageNotes, core/language-tracks.cjs
+     soundCaption); false = the kernel: only ■-style stage notes */
+  arrowSoundCaptions:false,
+  scriptSpeakerCommentPrefix:'',
+  // Carry authored keyword colours from a dialogue printer that supplies Unity rich text.
+  inlineColors:false,
+  speakerColors:false,
+  formLabels:false,
+  /* A Unity text box line the bound script holds only as a speaker name is the name box sent in the same batch, not text. */
+  scriptNameLines:false,
+  /* A Unity text box whose whole text is one line of the bound script is that line: its indented or bracketed second row is not a new paragraph. */
+  scriptWholeBox:false,
+  /* Utage text tags in the hook text (<dash=2> is a two-character dash, <speed>, <em> … only steer display): read by core/utage-text.cjs. */
+  utageMarkup:false,
   /* Artemis64x: retain a quoted message split across one callback batch; only a measured version opts in. */
   artemisQuoteSpans:false,
+  artemisIetPages:false,
   /* #1143 HookBridge streams (RegExp sources on the stream name, e.g. '^YU-RIS2?$') never auto-selected as the dialogue stream; their
      text stays auxiliary (choice candidates) even before a dialogue stream is chosen. [] = the kernel: any stream may be taken */
   autoSelectSkip:[],
@@ -17,6 +45,8 @@ module.exports={
      left for another stream with more dialogue lines (a fresh session left Krkr2wcs in the prologue and the page hide never ran).
      [] = the kernel: the selected stream may be left */
   keepStream:[],
+  // A framework can route declared UI text separately from dialogue.
+  uiTextRoute:null,
   /* 2026-11-27 (アイキス3 sexy, NeXAS: the hook text carries the engine's display codes, 「…ありました。@t0650ありましたね……？」@k; the
      glyph hide walked the raw string, lost its place at @t0650 and the rest of the line showed) RegExp sources removed from the
      selected stream's line before anything uses it (native/HookBridge.cs StripCodes: glyph hide, reader, translation); a pattern
@@ -26,6 +56,12 @@ module.exports={
      layout call (one glyph or one ruby base per call, the line joined afterwards): every short piece is blanked while the line is hidden.
      [] = the kernel: a short piece follows the label rule (kanji / katakana pieces go back unchanged) */
   embedGlyphPieces:[],
+  /* 2026-11-28 (アオイトリ, CMVS: one context of the dialogue hook sends only the glyphs drawn for the first time, its sibling the whole
+     line 1-10 ms before or after it) HookBridge watches same-hook siblings for a first-glyph context: an all-new early line of the
+     selected stream waits up to 60 ms for the sibling's line, the whole-line sibling takes the selection in either order
+     (native/HookBridge.cs FirstGlyphLine), and a short quoted first line (『ねえ』) can be auto-selected.
+     false = the kernel: lines are handled at once, no sibling is preferred, the first line needs four kana or kanji */
+  firstGlyphSiblings:false,
   siglusDbsNameColumn:null,
   /* 2026-11-27 MeguLit-Adapter: how this game's built-in version layer is found. 'exe' = the kernel as before: only the exe's
      SHA-256 (The Seed versions/<sha>.json). 'prints' = when the exe hash misses (no-DVD, update, a Chinese patch's renamed exe), the
@@ -38,6 +74,8 @@ module.exports={
   firstLineAnchor:null,
   /* Dialogue body in reference canvas pixels. It follows the aspect-preserving game viewport. */
   dialogueArea:null,
+  /* Native name box in reference canvas pixels, reserved when a translation goes above the Japanese. */
+  speakerArea:null,
   /* extra pixels (game client) added to the Japanese line's top, after the kernel placed it */
   lineOffsetY:0,
   /* while the glyph layer blanks the selected writable stream, a line not yet seen hidden is drawn by the reader (false = the
@@ -46,11 +84,24 @@ module.exports={
   /* the Japanese stays on the game's text place and its translation only grows down (smaller by at most 15 %); false = the
      kernel: a translation that does not fit above the game's button strip moves the block up */
   translationGrowsDown:false,
+  /* rows (of the line's glyph height) kept free above the client's bottom for the game's own buttons when a placed line's
+     translation is fitted (text-place.js); 0 = a game with nothing under its text box uses the whole height */
+  bottomReserveLines:1.3,
   /* a hidden line the reader cannot pair is drawn from its placement (text-place.js orphan path; drawn in the reader's colour, never a
      line the engine-placed path drew); false = never drawn there (ファタモルガーナの館: its options are drawn by the game, #choiceframe) */
   orphanDraw:true,
  },
  page:{
+  // Paint a complete source box in one frame when the game already delivered the whole sentence.
+  revealWholeLine:false,
+  // Observe recovery after input only on engines with no dialogue visibility event.
+  probeDialogRecovery:false,
+  /* 2026-11-29 (Ciel, 群友: 上一句不刷走) the text stream's own page rules (core/page-text.cjs: a page drawn again, a sentence continued after a
+     comma) may keep earlier lines on the reader's page; false = this engine's text box holds one sentence and clears it at each click,
+     whatever its stream resends (an engine declaration; a player's ADV pick, page.presentation, does not touch it). true = the engine
+     declares a text page (NVL: CHAOS;CHILD's seed; its box keeps every click's line until the page is turned), its page rules hold from the first
+     line. null = the kernel: an engine that declares nothing is taken for a page stream only once it sends a page again (dcc4bf37) */
+  textPages:null,
   /* KiriKiri: a message layer cleared by the game (KAG [cm], MessageLayer.clear) after its line was reported takes that line off the
      placement (the reader never redraws a line the game has cleared); false = kernel: nothing is said at a clear */
   reportClear:false,
@@ -71,6 +122,7 @@ module.exports={
   // A message layer may replay its page through the hook after a separate dialogue line has already been drawn.
   filterHookRedraws:false,
   hookAnnotationPatterns:[],
+  ocrNotice:null,/* Confirmed image text, identified by separate OCR fragments in this build. */
   /* a page line takes the held hook line its drawn text shows (equal, inside, or an effect frame's shuffled characters), a clean
      drawn line holding the hook piece and more is the line itself; false = the kernel: the first held hook line, by order */
   pairByDrawn:false,
@@ -101,8 +153,17 @@ module.exports={
      match) the choice locate also takes a row that is plainly one option's (45 % of it, 70 % of the row, twice what the row shares
      with any other option; native/PageLocator.cs LooseChoices); false = the kernel: the 60 % match and the neighbour row only */
   ocrLoose:false,
+  /* 2026-12-05 (ライムライト・レモネードジャム（聚光灯下的青柠恋曲）, KiriKiri Z + TextRender: the option buttons reach no hook of their own;
+     TextRender's side copy of the page gets their labels glued after the last line, 「…どちらとも、余裕はなさそうだけど……。陽見さん莉々子
+     陽見さん莉々子」). With the script model, a side text that holds, after the current script line, every label of the choice group the
+     script puts right after that line is that choice screen: its options go to the choice layer (core/script-line-sync.cjs
+     optionsAfter). false = the kernel: options are only what the choice detector splits out of side texts */
+  scriptOptionsAfterLine:false,
  },
  hide:{
+  // A dedicated script reader can leave dialogue rendering to the existing Unity TMP setter.
+  textTarget:null,
+  legacyUnityDialogue:false,
   /* the game's text effect cannot be hidden line by line: start this game in read mode (the original stays, MeguLit shows
      the translation), like the per-exe memory of services/text-effects.cjs */
   textEffectsRead:false,
@@ -110,6 +171,11 @@ module.exports={
   preflight:null,
   /* the game itself draws the current line invisible, calibration waits for the next line: null = kernel (KiriKiri page DLL) */
   drawsHidden:null,
+  /* the hide is a switch on the game's own text object, read every frame: pausing it puts the line that is on screen back in the
+     original at once, and switching it on again takes that line away (07th Unity TMP text target, 2026-12-03 ひぐらしのなく頃に奉
+     綿流し編). A calibration the user starts then measures the current line; false = the kernel: a hidden line was never drawn in
+     the original, so the calibration waits for the next line */
+  pauseShowsLine:false,
   /* the engine side hides the text itself (KiriKiri / Ren'Py page DLL) and HookBridge passes lines unchanged once one line was
      confirmed hidden (native/HookBridge.cs EngineAllOk, sent as MEGULIT_PROFILE / {type:'profile'}). null = kernel rule:
      enabled (trial on), unconfirmedLines 2 (lines in a row without a hidden confirmation end the proof), clickMs 400 (texts of
@@ -120,6 +186,18 @@ module.exports={
      again (native/fontprobe/GlyphMatch.h AfterLineNew); false = the kernel: a character hidden in the line stays hidden until
      the next line */
   glyphAfterLine:false,
+  /* Recheck GPU dialogue coordinates against traced glyphs after the row finishes drawing (CMVS). */
+  gpuBodyRecheck:false,
+  /* 2026-11-29 (群友: 人名也会被隐藏, 很多游戏都这样; owner: 分引擎) where this engine's speaker name comes from, so the hide layers keep
+     the game's own name plate: 'stream' a hook stream of its own (never written back), 'script' a script command, 'font' a name plate
+     drawn by its own text calls in its own font, 'inline' at the start of the hooked line itself (with nameBrackets). null = not
+     declared: the hide layers stay as they are and, while the game's text is hidden, the reader shows the speaker above its own line
+     (core HookNative.speakerPlate, web/reader/modules/text-position.js) */
+  nameChannel:null,
+  /* with nameChannel 'inline': the brackets the hooked line starts its speaker with ('【】': 【隼人】「…」, or '［］'; the pairs the reader
+     splits a speaker by, core/hook-native.cjs splitSpeaker); the GDI hide of the hook DLL leaves that name to the game's plate
+     (native/megulithook/MeguLitGdiHide.h Brackets / Split, via HookBridge). null = none */
+  nameBrackets:null,
  },
  /* self-check thresholds of the auto-profile layer (feat/auto-profile): a window of lines whose hide/drop/repeat/pairing
     rates decide a fallback */
@@ -134,8 +212,24 @@ module.exports={
   textBox:null,/* {x,y,w,h} client px */
   hideMethod:null,/* 'engine' | 'glyph' | 'gpu' | 'read' */
  },
+ /* how the game window's own picture is read */
+ capture:{
+  /* a calibration the user starts (GameStyleProbe, captureMode 'window'): 'dc' = the window DC (BitBlt), as always; 'wgc' =
+     Windows.Graphics.Capture first, for windows whose DC keeps the picture of its first read (2026-12-03 魔法少女ノ魔女裁判, Unity) */
+  manualWindowPicture:'dc',
+  // WGC samples the game surface while the original is visible. It never needs the reader or the hide to step aside.
+  automaticWindowPicture:'dc',
+  /* the automatic calibration of a new work (新作品自动校准) through automaticWindowPicture. false = no automatic calibration for
+     this window; the first line is hidden like every other. A calibration the user starts is not affected */
+  automaticRead:true,
+ },
  /* engine-draw (docs/engine-draw-protocol.md): the engine layer reads what it draws from inside the engine */
  draw:{
+  /* Known rows of picture text, matched by the art reader. */
+  artRows:[],
+  artPages:[],
+  // Fit catalog readings and translations inside the left or right page of an open book.
+  catalogFacingPages:false,
   /* report each drawn run with its role (name / choice / button / menu / system); false = the kernel: names are not
      reported, link and choice text goes with the dialogue */
   roles:false,
@@ -146,6 +240,11 @@ module.exports={
   minoriInput:false,
   spikechunsoftInput:false,
   kemcoSprites:false,
+  /* 2026-12-01 (星空鉄道とシロの旅, Unity IL2CPP 32-bit): the uGUI dialogue stream the bridge switches on is hidden at its
+     CanvasRenderer (alpha 0, or culled where the build stripped the alpha calls; with the name plate of its message window)
+     instead of having its text written back, and gets its own value back when switched off (native/megulithook/Il2cppUiHide.h, control file '#cfg ... unityUiHide=1'); false = the kernel:
+     the write-back as before */
+  unityUiHide:false,
   /* the game draws MeguLit's replacement of a dialogue line itself (Japanese + ruby [+ Chinese]); false = hide + overlay */
   embed:false,
   /* with embed on, the Chinese is drawn by the game too (false = ruby only, the reader draws the Chinese) */

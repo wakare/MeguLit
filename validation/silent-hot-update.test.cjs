@@ -4,7 +4,8 @@
    with no card, the full package still asks, a failed small package is put back and offered as the full one next time,
    and nothing is applied while the user is busy or a game is attached. Node modules only, MeguLit.exe is never started. */
 const test=require('node:test'),assert=require('node:assert/strict');
-const fs=require('fs'),os=require('os'),path=require('path'),crypto=require('crypto'),{spawnSync}=require('child_process');
+const fs=require('fs'),os=require('os'),path=require('path'),crypto=require('crypto');
+const makeZip=require('./helpers/hot-update-zip.cjs');
 const u=require('../services/update.cjs'),hot=require('../services/hot-update.cjs');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const D='ab12cd34ef56'+'0'.repeat(52);
@@ -21,16 +22,6 @@ function installRoot(){
  fs.writeFileSync(path.join(root,'data','icon-refresh.json'),JSON.stringify({version:'1.5.1'}));
  fs.writeFileSync(path.join(root,'MeguLit.exe'),'exe');fs.mkdirSync(path.join(root,'web'));fs.writeFileSync(path.join(root,'web','app.js'),'old');
  return root;
-}
-function makeZip(dir,files,manifest){
- const src=path.join(dir,'zsrc','MeguLit');
- for(const [p,body] of Object.entries(files)){const to=path.join(src,...p.split('/'));fs.mkdirSync(path.dirname(to),{recursive:true});fs.writeFileSync(to,body);}
- fs.writeFileSync(path.join(src,'hot.json'),JSON.stringify(manifest));
- const zip=path.join(dir,'hot-src.zip');
- /* 2026-11-19 (Signed build of v1.4.17 on the runner: HOT_MANIFEST_MISSING) .NET ZipFile with the MeguLit folder as base, not the Compress-Archive cmdlet, whose module comes from whatever PSModulePath the parent shell left */
- const env={...process.env,S:src,Z:zip};delete env.PSModulePath;
- const r=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','Add-Type -AssemblyName System.IO.Compression.FileSystem; if(Test-Path -LiteralPath $env:Z){Remove-Item -LiteralPath $env:Z -Force}; [IO.Compression.ZipFile]::CreateFromDirectory($env:S,$env:Z,[IO.Compression.CompressionLevel]::Optimal,$true)'],{windowsHide:true,env});
- assert.equal(r.status,0,String(r.stderr));return zip;
 }
 /* a fake service: the bridge actions the page calls, with the update phases it goes through */
 function fakeService({phases=['downloading','ready'],install=async()=>({phase:'installed',hot:true}),readerGame=()=>false}={}){
@@ -107,11 +98,17 @@ test('silent: busy reasons cover activity, typing, dialogs, unsaved settings and
  const a=createAutosave({save:async()=>{},delay:60000});a.update({x:1});assert.equal(hasUnsavedSettings(),true);await a.flush();assert.equal(hasUnsavedSettings(),false);a.stop();
 });
 
-test('silent: a failed apply puts the old files back and the next check offers the full package',{skip:process.platform!=='win32'},async()=>{
+test('silent: a failed apply puts the old files back and the next check offers the full package',{skip:process.platform!=='win32'},async t=>{
  const root=installRoot(),body={'web/app.js':'new app','web/brand-new.js':'x','services/z.cjs':'z'};
+ t.after(()=>{u.reset();fs.rmSync(root,{recursive:true,force:true});});
  const zip=makeZip(root,body,{version:'1.5.2',from:'1.5.1',files:Object.entries(body).map(([p,b])=>({path:p,sha256:sha(Buffer.from(b))}))});
+ const bytes=fs.readFileSync(zip);
  /* the third file fails to land: the first two are restored / removed */
- assert.throws(()=>hot.apply(root,zip,{beforeRename:p=>{if(p==='services/z.cjs')throw Error('EBUSY');}}),/HOT_WRITE_FAILED/);
+ await assert.rejects(hot.apply(root,zip,{digest:sha(bytes),beforeRename:p=>{
+  if(p!=='services/z.cjs')return;
+  fs.writeFileSync(path.join(root,'cache','update','hot-rollback','1.5.2','web','app.js'),'changed backup');
+  throw Error('EBUSY');
+ }}),/HOT_WRITE_FAILED/);
  assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'old');
  assert.equal(fs.existsSync(path.join(root,'web','brand-new.js')),false);
  assert.equal(fs.existsSync(path.join(root,'services','z.cjs')),false);
@@ -119,7 +116,7 @@ test('silent: a failed apply puts the old files back and the next check offers t
  assert.equal(fs.existsSync(path.join(root,'data','hot-update.json')),false);
 
  /* through the updater: the package downloads and verifies, the apply fails, the reason is logged and remembered */
- const bytes=fs.readFileSync(zip),rel=release({hotDigest:sha(bytes),hotSize:bytes.length});
+ const rel=release({hotDigest:sha(bytes),hotSize:bytes.length});
  const fetcher=async x=>x.endsWith('/latest')?{ok:true,json:async()=>rel}:x.includes('-hot-from-')?{ok:true,status:200,url:x,arrayBuffer:async()=>bytes}:{ok:false,status:404};
  u.reset();let info=await u.check('1.5.1',fetcher,root);assert.equal(info.silent,true);
  await u.start(root,'1.5.1',fetcher);assert.equal(u.status().phase,'ready');assert.equal(u.status().hot,true);
@@ -141,16 +138,39 @@ test('silent: a hot apply that fails in the page records the failure and shows n
  assert.deepEqual(svc.invokes,['hot_reload:dry'],'never reloads');
 });
 
-test('silent: a successful hot apply clears an older failure record',{skip:process.platform!=='win32'},async()=>{
+test('silent: a successful hot apply clears an older failure record',{skip:process.platform!=='win32'},async t=>{
  const root=installRoot(),body={'web/app.js':'new app'};
+ t.after(()=>{u.reset();fs.rmSync(root,{recursive:true,force:true});});
  const zip=makeZip(root,body,{version:'1.5.2',from:'1.5.1',files:[{path:'web/app.js',sha256:sha(Buffer.from('new app'))}]});
  const bytes=fs.readFileSync(zip),rel=release({hotDigest:sha(bytes),hotSize:bytes.length});
  const fetcher=async x=>x.endsWith('/latest')?{ok:true,json:async()=>rel}:x.includes('-hot-from-')?{ok:true,status:200,url:x,arrayBuffer:async()=>bytes}:{ok:false,status:404};
  fs.writeFileSync(path.join(root,'data','update-hot-failed.json'),JSON.stringify({version:'1.5.1',reason:'old'}));
- u.reset();await u.check('1.5.1',fetcher,root);await u.start(root,'1.5.1',fetcher);const r=await u.install(root);
- assert.equal(r.phase,'installed');assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'new app');
+ u.reset();await u.check('1.5.1',fetcher,root);await u.start(root,'1.5.1',fetcher);
+ const [first,second]=await Promise.all([u.install(root),u.install(root)]);
+ assert.equal(first.phase,'installed');assert.deepEqual(second,first);
+ assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'new app');
  assert.equal(fs.existsSync(path.join(root,'data','update-hot-failed.json')),false);
- u.reset();
+});
+
+test('silent: a replaced cached package is refused at install and the full update is offered',{skip:process.platform!=='win32'},async t=>{
+ const root=installRoot();
+ t.after(()=>{u.reset();fs.rmSync(root,{recursive:true,force:true});});
+ const archive=(body,version)=>fs.readFileSync(makeZip(root,{'web/app.js':body},{version,from:'1.5.1',files:[{path:'web/app.js',sha256:sha(Buffer.from(body))}]}));
+ const bytes=archive('released app','1.5.2'),replacement=archive('different app','1.5.2');
+ const rel=release({hotDigest:sha(bytes),hotSize:bytes.length});
+ const fetcher=async x=>x.endsWith('/latest')?{ok:true,json:async()=>rel}:x.includes('-hot-from-')?{ok:true,status:200,url:x,arrayBuffer:async()=>bytes}:{ok:false,status:404};
+ u.reset();assert.equal((await u.check('1.5.1',fetcher,root)).silent,true);
+ const ready=await u.start(root,'1.5.1',fetcher);
+ assert.equal(ready.phase,'ready');
+ assert.equal(ready.hot,true);
+ fs.writeFileSync(ready.zip,replacement);
+
+ await assert.rejects(u.install(root),/HOT_HASH_MISMATCH/);
+ assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'old');
+ assert.equal(fs.existsSync(path.join(root,'data','hot-update.json')),false);
+ const next=await u.check('1.5.1',fetcher,root);
+ assert.equal(next.hot,false);
+ assert.equal(next.silent,false);
 });
 
 test('silent: hot-done note strings exist in zh, ja and en',()=>{
@@ -169,8 +189,8 @@ test('1.4.23 startup checks updates without reading or recording adaptation cons
  };
  assert.deepEqual(await run(()=>({newer:false})),[]);
  assert.deepEqual(await run(()=>{throw Error('offline');}),[]);
- assert.deepEqual(await run(()=>({newer:true,silent:true})),['full']);
- assert.deepEqual(await run(()=>({newer:true,silent:false})),['full']);
+ assert.deepEqual(await run(()=>({latest:'1.4.24',newer:true,silent:true})),['full']);
+ assert.deepEqual(await run(()=>({latest:'1.4.24',newer:true,silent:false})),['full']);
 });
 
 test('a hot package the page refused is not handed out again: the next start downloads the full package',async t=>{
@@ -184,4 +204,27 @@ test('a hot package the page refused is not handed out again: the next start dow
  const info=await u.check('1.5.1',fetcher,root);assert.equal(info.hot,false);/* the manual check in the same session */
  await u.start(root,'1.5.1',fetcher);
  assert.equal(u.status().phase,'ready');assert.equal(u.status().hot,undefined);assert.match(u.status().zip,/-win-x64\.zip$/);
+});
+
+test('rejecting a hot install while forcing a full update keeps the old files and the failure reason',{skip:process.platform!=='win32'},async t=>{
+ const root=installRoot();t.after(()=>{u.reset();fs.rmSync(root,{recursive:true,force:true});});
+ const body='updated app',files={'web/app.js':body};
+ const hotBytes=fs.readFileSync(makeZip(root,files,{version:'1.5.2',from:'1.5.1',files:[{path:'web/app.js',sha256:sha(Buffer.from(body))}]}));
+ const fullBytes=Buffer.from('PK test full package');
+ const rel=release({hotSize:hotBytes.length,hotDigest:sha(hotBytes)});
+ Object.assign(rel.assets[0],{size:fullBytes.length,digest:'sha256:'+sha(fullBytes)});
+ const fetcher=async x=>x.includes('/latest')?{ok:true,json:async()=>rel}:x.includes('-hot-from-')?{ok:true,status:200,url:x,arrayBuffer:async()=>hotBytes}:x.includes('-win-x64.zip')?{ok:true,status:200,url:x,arrayBuffer:async()=>fullBytes}:{ok:false,status:404};
+ u.reset();await u.check('1.5.1',fetcher,root);await u.start(root,'1.5.1',fetcher);
+ const hotInstall=u.install(root);
+ const full=u.start(root,'1.5.1',fetcher,{forceLatest:true});
+ assert.deepEqual([u.status().phase,u.status().hot],['downloading',false]);
+ const premature=u.install(root);
+ u.hotFail(root,'reader refused the pending hot update');
+ await assert.rejects(hotInstall,/HOT_APPLY_CANCELLED/);
+ await assert.rejects(premature,/UPDATE_NOT_READY/);
+ assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'old');
+ assert.equal(u.hotFailed(root,'1.5.2'),'reader refused the pending hot update');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(root,'data','update-installed.json'),'utf8')).digest,D);
+ const ready=await full;
+ assert.equal(ready.phase,'ready');assert.equal(Boolean(ready.hot),false);
 });

@@ -23,6 +23,7 @@
    Exit codes: 0 a card is waiting, 3 stuck (a person decides), 2 bad arguments. */
 const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const Install=require('./auto-install.cjs');
+const {exeStamp}=require('../../services/hot-update.cjs');
 
 const REPO=path.join(__dirname,'..','..');
 const ADAPTER=path.join(REPO,'tools','megulit-adapter.cjs');
@@ -93,7 +94,7 @@ function readyBuild(card,{root,app,exe,title,pr,label='',refresh=null,games=null
  fs.writeFileSync(path.join(data,'megulit-relocation.json'),JSON.stringify({schema:1,root,migratedAt:new Date().toISOString()}));
  /* the page files are built into MeguLit.exe; web\ next to it is read only while data\hot-update.json names this exe
     (desktop/src/hot_assets.rs, services/hot-update.cjs exeStamp): without it the test build shows the exe's own pages, not the PR's */
- const st=fs.statSync(path.join(root,'MeguLit.exe'));fs.writeFileSync(path.join(data,'hot-update.json'),JSON.stringify({exe:st.size+'-'+Math.floor(st.mtimeMs),testBuild:true}));
+ fs.writeFileSync(path.join(data,'hot-update.json'),JSON.stringify({exe:exeStamp(root),testBuild:true}));
  fs.mkdirSync(card,{recursive:true});fs.copyFileSync(path.join(__dirname,'test-start.cjs'),path.join(card,'test-start.cjs'));
  /* games: {<PR>: {exe, title}} (the integration build, 开始测试.cmd <PR>); one game: exe/title of that PR */
  const list=games||(exe?{[String(pr||'game')]:{exe,title}}:{});
@@ -102,7 +103,8 @@ function readyBuild(card,{root,app,exe,title,pr,label='',refresh=null,games=null
  const ownNode=path.join(card,'node.exe'),src=path.join(root,'runtime','node.exe');if(!fs.existsSync(ownNode)&&fs.existsSync(src))fs.copyFileSync(src,ownNode);
  const node=fs.existsSync(ownNode)?'%~dp0node.exe':'node';
  const cmd=path.join(card,'开始测试.cmd');
- fs.writeFileSync(cmd,'@echo off\r\nrem MeguLit test: updates this test build to the newest main + PRs, closes the installed MeguLit, opens the test build;\r\nrem with a PR number (this cmd 1312) that card\'s game starts from it\r\n"'+node+'" "%~dp0test-start.cjs" "%~dp0." %*\r\nif errorlevel 1 pause\r\n');
+ const launcher='@echo off\r\nsetlocal\r\nrem MeguLit test: opens the combined test build. Pass a PR number to start its game.\r\n"'+node+'" "%~dp0test-start.cjs" "%~dp0." %*\r\nset "MEGULIT_TEST_EXIT=%ERRORLEVEL%"\r\nif "%MEGULIT_TEST_EXIT%"=="0" exit /b 0\r\necho MeguLit test launcher failed ^(exit %MEGULIT_TEST_EXIT%^). See the output above.\r\npause\r\nexit /b %MEGULIT_TEST_EXIT%\r\n';
+ if(!fs.existsSync(cmd)||fs.readFileSync(cmd,'utf8')!==launcher)fs.writeFileSync(cmd,launcher);
  return {cmd,port:portOf(pr)};}
 
 /* ---- the tester's checklist and the owner's card ------------------------------------------------------------------- */

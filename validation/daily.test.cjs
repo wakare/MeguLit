@@ -3,6 +3,47 @@ process.env.MEGULIT_RELAY_BASE??='off';/* tests never reach the real relay */
 /* E415 日报 page: relay RSS parsing + D1 cache + routes, the bridge's cleaning and link gate, and the page markup. */
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url'),{DatabaseSync}=require('node:sqlite');
 const relayDir=path.join(__dirname,'..','relay');
+test('the lookup card reads Anki state and an already-added term performs no write',async t=>{
+ const {Anki}=require('../core/anki.cjs');
+ const {anki}=require('../services/daily.cjs');
+ const searches=t.mock.method(Anki.prototype,'call',async(_config,action,params)=>{
+  assert.equal(action,'findNotes');
+  assert.match(params.query,/megulit::[a-f0-9]{64}/);
+  assert.match(params.query,/deck:"megulit\\_news"/);
+  return [91];
+ });
+ const params={term:'古見',reading:'こみ',link:''};
+ assert.deepEqual(await anki('',{config:()=>({})},{...params,check:true}),{added:true});
+ assert.deepEqual(await anki('',{config:()=>({})},params),{id:91,existing:true});
+ assert.equal(searches.mock.callCount(),2);
+});
+test('daily cards upgrade both old note types when the selected type changes',async t=>{
+ const {Anki}=require('../core/anki.cjs');
+ const {anki}=require('../services/daily.cjs');
+ const models=new Map(['MeguLit','ToMe'].map(name=>[name,['Word','Pitch','PartOfSpeech','Meaning','Sentence','Audio']]));
+ const saved=[];
+ t.mock.method(Anki.prototype,'call',async(_config,action,params)=>{
+  if(action==='modelNames')return [...models.keys()];
+  if(action==='modelFieldNames')return [...models.get(params.modelName)];
+  if(action==='modelFieldAdd'){models.get(params.modelName).push(params.fieldName);return null;}
+  if(action==='findNotes')return [];
+  if(action==='addNote'){saved.push(params.note);return saved.length;}
+  return null;
+ });
+ const card={term:'報告',reading:'ほうこく',sentence:'報告を読む。',title:'Synthetic source',link:'https://example.test/synthetic'};
+ for(const ankiModel of models.keys())await anki('',{config:()=>({ankiModel})},card);
+ assert.deepEqual(saved.map(note=>note.modelName),['MeguLit','ToMe']);
+ for(const note of saved){
+  assert.equal(note.fields.Game,'Synthetic source');
+  assert.match(note.fields.SentenceFurigana,/<b class="tm-hl">報告<\/b>/);
+ }
+});
+test('daily save reports existing duplicate notes instead of selecting one',async t=>{
+ const {Anki}=require('../core/anki.cjs');
+ const {anki}=require('../services/daily.cjs');
+ t.mock.method(Anki.prototype,'call',async()=>[77,88]);
+ await assert.rejects(anki('',{config:()=>({})},{term:'報告',reading:'ほうこく'}),/请先在 Anki 中消除重复笔记/);
+});
 test('long relay paragraphs keep Unicode characters intact across translation and retry',async()=>{
  const daily=require('../services/daily.cjs'),url='https://www.4gamer.net/games/91/';
  const start='文'.repeat(1999),tail='🌸最後',text=start+tail;
@@ -37,8 +78,9 @@ test('long article paragraphs keep their full dictionary tokens',async()=>{
  }};
  const opts={env:{MEGULIT_RELAY_BASE:'https://relay.test'},fetch,runtime:{learning:()=>learning}};
  await daily.view('',null,opts);
- const [p]=(await daily.article('',url,opts)).paragraphs;
- assert.deepEqual(chunks,['日'.repeat(3999),'🌸本語']);
+ const {heading,paragraphs:[p]}=await daily.article('',url,opts);
+ assert.deepEqual(chunks,['Fixture','日'.repeat(3999),'🌸本語']);
+ assert.equal(heading.tokens[0].s,'Fixture');
  assert.equal(p.tokens.map(t=>t.s).join(''),text);
  assert.ok(p.tokens.every(t=>t.r==='ご'));
 });
@@ -401,7 +443,8 @@ test('daily reader and hot-word furigana keep okurigana and pure kana outside <r
  assert.equal(view.rubyHTML('目覚め','めざめ',esc),'<ruby>目覚<rt>めざ</rt></ruby>め');
  assert.equal(view.rubyHTML('お話し','おはなし',esc),'お<ruby>話<rt>はな</rt></ruby>し');
  assert.equal(view.rubyHTML('ゴミ箱','ごみばこ',esc),'ゴミ<ruby>箱<rt>ばこ</rt></ruby>');
- assert.equal(view.rubyHTML('10分','じゅっぷん',esc),'<ruby>10分<rt>じゅっぷん</rt></ruby>');
+ /* 带数字的词：读音放得下才注音（放不下的见 daily-layout.test.cjs） */
+ assert.equal(view.rubyHTML('3日','みっか',esc),'<ruby>3日<rt>みっか</rt></ruby>');
  assert.equal(view.rubyHTML('アニメ','あにめ',esc),'アニメ','pure katakana with hiragana reading gets no ruby');
  assert.equal(view.rubyHTML('食べる','タベル',esc),'<ruby>食<rt>た</rt></ruby>べる','katakana reading normalizes to hiragana');
  // paragraphHTML keeps okurigana outside <ruby>
@@ -422,15 +465,8 @@ test('daily reader and hot-word furigana keep okurigana and pure kana outside <r
  const css=fs.readFileSync(path.join(__dirname,'..','web','daily.css'),'utf8');
  assert.match(css,/\.rd-ja rt\{[^}]*user-select:none/);
  assert.match(css,/\.dl-term rt\{[^}]*user-select:none/);
- // selectionText strips <rt>/<rp> nodes from dragged ranges
- const mkFrag=nodes=>({
-  nodes:[...nodes],
-  querySelectorAll(sel){const tags=sel.split(',');return this.nodes.filter(n=>tags.includes(n.tag)).map(n=>({remove:()=>{const idx=this.nodes.indexOf(n);if(idx>=0)this.nodes.splice(idx,1);}}));},
-  get textContent(){return this.nodes.map(n=>n.text).join('');},
- });
- const dragged={rangeCount:1,isCollapsed:false,getRangeAt:()=>({cloneContents:()=>mkFrag([
-  {tag:'text',text:'新作'},{tag:'rt',text:'しんさく'},{tag:'text',text:'を'},{tag:'text',text:'発表'},{tag:'rp',text:'('},{tag:'rt',text:'はっぴょう'},{tag:'rp',text:')'},
- ])})};
- assert.equal(view.selectionText(dragged),'新作を発表');
- assert.equal(view.selectionText({rangeCount:1,isCollapsed:true}),'');
+ // 点词、拖选交给点读框的是这句话（web/lookup-host.js 按 。！？ 切），注音在浏览器测试里验证（daily-reader-retry.test.cjs）
+ const lookups=await import(pathToFileURL(path.join(__dirname,'..','web','lookup-host.js')).href);
+ assert.deepEqual(lookups.sentenceAt('新作を発表した。次の話は来週。',9),{text:'次の話は来週。',start:8,end:15});
+ assert.deepEqual(lookups.sentenceAt('「行くの？」と聞いた。',2),{text:'「行くの？」',start:0,end:6});
 });

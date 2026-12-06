@@ -1,4 +1,5 @@
 'use strict';
+const {openAppPage} = require('./helpers/edge-page-ready.cjs');
 /* 2026-11-21 (user: 让问号在圈的正中心，注册和登录不要和上面的我的主页冲突): signed out, the 我的主页 chip on the
    leaderboard showed its default avatar's ? to the right of the circle (the rank value's .lb-mychip>span spacing and rule also
    hit the avatar <span>) and 注册 / 登录 ran into 我的主页 (the global button font sets line-height 1 on the chip, so both
@@ -11,8 +12,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {startService,startWeb,startEdge}=require('./library-views-perf.cjs');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hasEdge=[process.env.MEGULIT_EDGE,'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe','C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some(p=>p&&fs.existsSync(p));
-const OPEN=`(()=>{const b=document.querySelector('[data-route="leaderboard"]')||[...document.querySelectorAll('button,a,[role=tab]')].find(e=>/排行榜/.test(e.textContent));if(!b)return false;b.click();return true;})()`;
-const DIAG=`({href:location.href,readyState:document.readyState,ready:!!window.__TOME_READY__,hasRetry:!!document.querySelector('#startup-retry'),body:(document.body?.innerText||'').slice(0,160)})`;
+const OPEN=`(()=>{const b=document.querySelector('[data-route="leaderboard"]')||[...document.querySelectorAll('button,a,[role=tab]')].find(e=>/社区/.test(e.textContent));if(!b)return false;b.click();return true;})()`;
 const PROBE=`(()=>{const c=document.querySelector('.lb-mychip');if(!c)return null;const a=c.querySelector('.leaderboard-avatar'),s=c.querySelector('small'),t=c.querySelector('strong');
  const r=document.createRange();r.selectNodeContents(a);const g=r.getBoundingClientRect(),ab=a.getBoundingClientRect();
  const line=n=>{const k=getComputedStyle(n);return {lineHeight:parseFloat(k.lineHeight),fontSize:parseFloat(k.fontSize)};};
@@ -29,24 +29,14 @@ test('我的主页 chip: the default avatar ? sits in the middle of the circle, 
  try{web=await startWeb(service);cdp=await startEdge(path.join(temp,'edge'));
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
   const url=`http://127.0.0.1:${web.address().port}/#%7B%7D`;
-  const nav=await cdp.send('Page.navigate',{url});
-  assert.ok(!nav.errorText,`navigation failed (${nav.errorText})`);
-  let opened=false,diag=null;
-  for(const deadline=Date.now()+45000;Date.now()<deadline&&!opened;){
-   await sleep(200);
-   diag=await cdp.evaluate(DIAG).catch(()=>null);
-   if(diag?.href!==url)continue;
-   if(diag.hasRetry)break;
-   opened=await cdp.evaluate(OPEN).catch(()=>false);
-  }
-  assert.ok(opened,`leaderboard tab found (${JSON.stringify(diag)})`);
+  await openAppPage(cdp, 'home', url);
+  assert.ok(await cdp.evaluate(OPEN),'leaderboard tab found');
   let s=null;
   for(const deadline=Date.now()+30000;Date.now()<deadline&&!s;){
    await sleep(200);
    s=await cdp.evaluate(PROBE).catch(()=>null);
   }
-  if(!s)diag=await cdp.evaluate(DIAG).catch(()=>diag);
-  assert.ok(s,`我的主页 chip rendered (${JSON.stringify(diag)})`);
+  assert.ok(s,'我的主页 chip rendered');
   await cdp.evaluate('document.fonts?.ready?document.fonts.ready.then(()=>true):true').catch(()=>{});
   s=await cdp.evaluate(PROBE)||s;
   assert.equal(s.text,'注册 / 登录','signed out');

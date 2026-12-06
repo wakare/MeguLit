@@ -17,13 +17,30 @@ test('a detached phrase uses the recent lines as context but never becomes one o
  assert.ok(!text(calls[3]).includes('"セリフだ"')&&!/source[^}]*セリフだ"/.test(text(calls[3])),'the next line does not see the phrase as a line');
  assert.ok(text(calls[3]).includes('二行目のセリフだ。'),'the game lines stay its context');
 });
-test('the reader translates a selection quietly through the line chain',()=>{
- const reader=read('services/reader.cjs');
- assert.match(reader,/case 'lookupTranslate':\{[^]*?this\.chainTranslate\(selection,this\.requestOptions\(\),\{current:\(\)=>this\.lookupTranslation===serial,quiet:true\}\)/);
- assert.match(reader,/reply\('lookupDeliver',r\.id,\{text:String\(result\?\.text\|\|''\),kind:'translation'/);
- assert.match(reader,/onLate:r=>\{if\(quiet\|\|!this\.active\(\)/,'no late backfill of a phrase into the lines');
- assert.match(reader,/learnerLanguage:requestLanguage,\.\.\.\(detached\?\{detached:true\}:\{\}\)\}/);
- assert.match(reader,/quiet=false,detached=quiet\}=\{\}\)\{/,'a quiet request is always detached');
+test('the reader translates a selection without treating it as a historical line',async()=>{
+ const {Reader}=require('../services/reader.cjs');
+ const reader=Object.create(Reader.prototype),requests=[];
+ const translator={
+  hasKey:()=>true,
+  async translate(text,{provider,detached,historical}){
+   requests.push({text,provider,detached,historical});
+   return '选中的词';
+  },
+ };
+ Object.assign(reader,{
+  runtime:{libraryOnly:()=>false},
+  prefs:()=>({provider:'gpt',learnerLanguage:'zh'}),
+  zeroLatencyEnabled:()=>false,
+  loadKeys(){},
+  translator:()=>translator,
+ });
+ const {replies}=await reader.message({
+  type:'lookupTranslate',id:7,args:{text:'その選んだ言葉を使う。',start:2,end:7},
+ });
+ assert.deepStrictEqual(requests,[{text:'選んだ言葉',provider:'gpt',detached:true,historical:false}]);
+ assert.deepStrictEqual(replies,[{
+  method:'lookupDeliver',args:[7,{text:'选中的词',kind:'translation',source:'api',provider:'gpt'},''],
+ }]);
 });
 test('the lookup card asks for and shows 选区翻译 for a drag selection only',()=>{
  const s=read('web/reader/modules/selection.js');
@@ -45,6 +62,31 @@ test('the selection translation is never rewritten by polish.js as AI explanatio
  const line=new Function('el','return (cls,text)=>{'+make[1]+'}')((tag,cls,text)=>({tag,className:cls,textContent:text,dataset:{}}));
  assert.equal(line('','注意：这是译文').dataset.mgLines,'1');
  assert.equal((block[0].match(/el\('div'/g)||[]).length,1,'no unmarked div is put in the box');
- assert.equal((block[0].match(/line\('/g)||[]).length,3,'pending, answer and error lines all marked');
- for(const m of polish.matchAll(/document\.querySelectorAll\('\.tomoyo-ai-result > div([^']*)'\)/g))assert.equal(m[1],':not([data-mg-lines])','polish skips marked boxes');
+ assert.equal((block[0].match(/line\('/g)||[]).length,4,'pending, answer, fallback detail and error lines all marked');
+ for(const m of polish.matchAll(/document\.querySelectorAll\('\.megulit-ai-result > div([^']*)'\)/g))assert.equal(m[1],':not([data-mg-lines])','polish skips marked boxes');
+});
+
+test('超过半分钟的原引擎结果和认证失败后的回退仍能显示在打开的选区卡里', async t => {
+ const edge=[process.env.MEGULIT_EDGE,'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','C:/Program Files/Microsoft/Edge/Application/msedge.exe'].some(file=>file&&fs.existsSync(file));
+ if(!edge)return t.skip('Edge not installed');
+ const profile=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'selection-wait-'));
+ const browser=await require('./library-views-perf.cjs').startEdge(profile);
+ t.after(async()=>{try{await browser.stop();}finally{fs.rmSync(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});}});
+ const {waitForReader}=require('./helpers/novel-reader-test.cjs');
+ for(const [elapsed,source] of [[31000,{provider:'claude'}],[70000,{provider:'microsoft',fallback:{from:'claude',reason:'auth'}}]]){
+  await browser.send('Page.navigate',{url:'about:blank'});
+  await browser.evaluate(`window.__megulitChinese={localLookup:async()=>({surface:'朝',entries:[],selection_analysis:{parts:[]}}),options:()=>({})};
+   const timers=new Map(),realSet=window.setTimeout.bind(window),realClear=window.clearTimeout.bind(window);
+   window.setTimeout=(fn,ms,...args)=>{if(ms<30000)return realSet(fn,ms,...args);const id={};timers.set(id,{fn,ms});return id;};
+   window.clearTimeout=id=>{if(!timers.delete(id))realClear(id);};
+   window.elapse=ms=>{for(const [id,item] of timers)if(item.ms<=ms){timers.delete(id);item.fn();}};
+   window.__megulitTranslateRequest=json=>{const m=JSON.parse(json);if(m.type==='lookupTranslate')window.phraseId=m.id;};`);
+  await browser.evaluate(read('web/reader/modules/selection.js'));
+  await browser.evaluate("window.__megulitChinese.lookupRange({text:'朝',start:0,end:1,rects:[{left:200,top:100,bottom:130,right:230,width:30,height:30}]});true");
+  await waitForReader(browser,'Boolean(window.phraseId)');
+  await browser.evaluate(`window.elapse(${elapsed});window.__megulitChinese.lookupDeliver(window.phraseId,${JSON.stringify({...source,kind:'translation',text:'清晨'})},'');true`);
+  const shown=await browser.evaluate("document.querySelector('.megulit-selection-translation').textContent");
+  assert.match(shown,/清晨/);
+  assert(shown.toLowerCase().includes(source.provider));
+ }
 });

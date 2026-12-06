@@ -18,25 +18,58 @@ fn is_slots(v: &Value) -> bool {
     v.as_array().map_or(false, |a| a.iter().any(|s| s.as_array().map_or(false, |s| s.get(1).map_or(false, Value::is_string))))
 }
 
-/// Ruby markup removed, `\n` as a real line break.
+/// Length in chars of a TextRender inline command at `i`, 0 when there is none. The game draws none of them: `%n;` `%n2;`
+/// (ライムライト・レモネードジャム, 20 513 narration lines open with one), `%144;`, `%fＭＳ ゴシック;` / `%f$ハート$;`, `%p-1;`, `%D$vl1;`,
+/// `%;`, colour `#00ffadd6;` / `#;`, and `%r` (style reset, no semicolon: `♥%r」`). A `%` or `#` that opens none of these is text.
+fn inline_len(chars: &[char], i: usize) -> usize {
+    match chars[i] {
+        // %l…;…%l groups hold alternatives, not styling: left as written (core/language-tracks.cjs inlineAlternatives)
+        '%' if chars.get(i + 1) == Some(&'l') => 0,
+        '%' => {
+            let mut j = i + 1;
+            while j < chars.len() && j - i <= 40 && !matches!(chars[j], ';' | '%' | '\n' | '「' | '」' | '。') {
+                j += 1;
+            }
+            if chars.get(j) == Some(&';') {
+                return j - i + 1;
+            }
+            let reset = chars.get(i + 1) == Some(&'r') && !chars.get(i + 2).map_or(false, |c| c.is_ascii_alphanumeric());
+            if reset { 2 } else { 0 }
+        }
+        '#' => {
+            let hex = chars[i + 1..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
+            if (hex == 0 || hex == 6 || hex == 8) && chars.get(i + 1 + hex) == Some(&';') { hex + 2 } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+/// Ruby markup and inline commands removed, `\n` as a real line break.
 pub fn clean(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
             '[' => {
-                for d in chars.by_ref() {
-                    if d == ']' {
-                        break;
-                    }
+                while i < chars.len() && chars[i] != ']' {
+                    i += 1;
                 }
             }
-            '\\' if chars.peek() == Some(&'n') => {
-                chars.next();
+            '\\' if chars.get(i + 1) == Some(&'n') => {
+                i += 1;
                 out.push('\n');
             }
-            _ => out.push(c),
+            c => {
+                let n = inline_len(&chars, i);
+                if n > 0 {
+                    i += n;
+                    continue;
+                }
+                out.push(c);
+            }
         }
+        i += 1;
     }
     out
 }
@@ -51,8 +84,11 @@ fn has_kana(s: &str) -> bool {
 }
 
 /// The game's own readings: `[し]志[な]那[つ]都荘` -> 志那都 / しなつ (neighbouring marks make one word).
-pub fn ruby_of(s: &str) -> Vec<[String; 2]> {
+pub fn ruby_of(s: &str) -> Vec<[String; 2]> { ruby_ranges(s).0 }
+
+fn ruby_ranges(s: &str) -> (Vec<[String; 2]>, Vec<crate::model::RubySpan>) {
     struct Mark {
+        plain_start: usize,
         at: usize,
         end: usize,
         reading: String,
@@ -61,18 +97,28 @@ pub fn ruby_of(s: &str) -> Vec<[String; 2]> {
     let chars: Vec<char> = s.chars().collect();
     let mut marks = Vec::new();
     let mut i = 0;
+    let mut offset = 0;
     while i < chars.len() {
         if chars[i] == '[' {
             if let Some(close) = chars[i + 1..].iter().position(|&c| c == ']').map(|p| i + 1 + p) {
                 if close + 1 < chars.len() {
-                    marks.push(Mark { at: i, end: close + 2, reading: chars[i + 1..close].iter().collect(), base: chars[close + 1] });
+                    marks.push(Mark { plain_start:offset, at: i, end: close + 2, reading: chars[i + 1..close].iter().collect(), base: chars[close + 1] });
+                    offset += chars[close + 1].len_utf16();
                     i = close + 2;
                     continue;
                 }
             }
         }
+        let skip = inline_len(&chars, i);
+        if skip > 0 {
+            i += skip;
+            continue;
+        }
+        if chars[i] == '\\' && chars.get(i+1) == Some(&'n') { i += 1; }
+        offset += chars[i].len_utf16();
         i += 1;
     }
+    let mut ranges = Vec::new();
     let mut out = Vec::new();
     let mut k = 0;
     while k < marks.len() {
@@ -89,11 +135,13 @@ pub fn ruby_of(s: &str) -> Vec<[String; 2]> {
             reading.retain(|c| !(c.is_whitespace() || c == '\u{3000}'));
         }
         if has_kana(&reading) {
+            let start = marks[k].plain_start;
+            ranges.push(crate::model::RubySpan {start, end:start+base.encode_utf16().count(), reading:reading.clone()});
             out.push([base, reading]);
         }
         k = j + 1;
     }
-    out
+    (out, ranges)
 }
 
 fn voice_of(t: &[Value]) -> Option<String> {
@@ -168,7 +216,7 @@ impl ScnParser {
                     let first = &slots[0];
                     let raw = first.get(1).and_then(Value::as_str).unwrap_or("");
                     line.text = clean(raw);
-                    line.ruby = ruby_of(raw);
+                    (line.ruby, line.readings) = ruby_ranges(raw);
                     // the speaker as shown: the slot's own name, else the entry's display name, else its name
                     let display = if t.get(2).map_or(false, is_slots) { str_in(t, 1) } else { None };
                     line.speaker = string_at(first, 0).or(display).or_else(|| str_in(t, 0));
@@ -181,11 +229,12 @@ impl ScnParser {
                     }
                 } else if let Some(s) = t.get(2).and_then(Value::as_str) {
                     line.text = clean(s);
-                    line.ruby = ruby_of(s);
+                    (line.ruby, line.readings) = ruby_ranges(s);
                     line.speaker = str_in(t, 0);
                 } else {
                     continue;
                 }
+                line.kind = Some(if line.speaker.is_some() { crate::model::Kind::Dialogue } else { crate::model::Kind::Narration });
                 line.voice = voice_of(t);
                 line.page = true;
                 line.index = lines.len() as u32;
@@ -206,11 +255,11 @@ impl ScnParser {
                                 }
                             }
                         }
-                        Some(ChoiceOption { text: clean(text), langs, target: o.get("tag").and_then(Value::as_str).map(String::from) })
+                        Some(ChoiceOption { text: clean(text), langs, target: o.get("tag").and_then(Value::as_str).map(String::from), ..Default::default() })
                     })
                     .collect();
                 if !options.is_empty() {
-                    choices.push(Choice { id: format!("{}@{}", name, choices.len()), after: lines.len() as i64 - 1, options });
+                    choices.push(Choice { id: format!("{}@{}", name, choices.len()), after: lines.len() as i64 - 1, options, ..Default::default() });
                 }
             }
         }
@@ -243,6 +292,23 @@ mod tests {
         assert_eq!(clean("[し]志那\\nです"), "志那\nです");
     }
 
+    /// ライムライト・レモネードジャム（聚光灯下的青柠恋曲）FANZA 1.10: the scene text keeps TextRender's inline commands, which the
+    /// game never draws. Left in, the reader showed 「%n;ダイナミックなドラムと…」 and no hooked line found its script line.
+    #[test]
+    fn inline_commands_are_not_text() {
+        assert_eq!(clean("%n;そこは熱気に満たされていた。"), "そこは熱気に満たされていた。");
+        assert_eq!(clean("%n2;渦巻く熱がさらに高まっていく。"), "渦巻く熱がさらに高まっていく。");
+        assert_eq!(clean("%144;「――ベーシストっ」"), "「――ベーシストっ」");
+        assert_eq!(clean("「うっふ～ん……%f$ハート$;#00ffadd6;♥%r」"), "「うっふ～ん……♥」");
+        assert_eq!(clean("%p-1;%fＭＳ ゴシック;――%p;%fuser;あなた#;"), "――あなた");
+        assert_eq!(clean("%n;ダイナミックなドラムと、\\nそして力強い歌声。"), "ダイナミックなドラムと、\nそして力強い歌声。");
+        assert_eq!(clean("50%の確率で#1位。"), "50%の確率で#1位。", "a plain percent or hash sign is text");
+        assert_eq!(clean("%n;%lあの;that%lね"), "%lあの;that%lね", "alternative groups stay for inlineAlternatives");
+        let (ruby, spans) = ruby_ranges("%n;%144;「[か]火[じ]事だ！」");
+        assert_eq!(ruby, vec![["火事".to_string(), "かじ".to_string()]]);
+        assert_eq!(spans, vec![crate::model::RubySpan { start: 1, end: 3, reading: "かじ".into() }], "offsets in the text as shown");
+    }
+
     #[test]
     fn multilingual_scene_with_speaker_voice_and_choice() {
         let root = json!({
@@ -258,6 +324,11 @@ mod tests {
         });
         let s = ScnParser::from_doc("e.scn", &root).unwrap();
         assert_eq!(s.lines.len(), 2);
+        assert_eq!(s.lines[0].kind, Some(crate::model::Kind::Dialogue));
+        assert_eq!(s.lines[1].kind, Some(crate::model::Kind::Narration));
+        assert_eq!(s.lines[0].readings, vec![crate::model::RubySpan {
+            start: 1, end: 3, reading: "かじ".into()
+        }]);
         assert_eq!(s.lines[0].speaker.as_deref(), Some("薫"));
         assert_eq!(s.lines[0].text, "「火事だ！」");
         assert_eq!(s.lines[0].ruby, vec![["火事".to_string(), "かじ".to_string()]]);

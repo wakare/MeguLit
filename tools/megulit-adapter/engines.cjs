@@ -45,7 +45,8 @@ const RULES={
  entis:{label:'Entis / Cotopha',registry:['Entis / Cotopha'],seed:[],draw:[],hide:[]},
  ikura:{label:'Ikura GDL',registry:['Ikura GDL'],seed:[],draw:[],hide:[]},
  unity:{label:'Unity',registry:['Unity','Unity (Utage)','Unity (Naninovel)','Unity (Yarn Spinner)','Unity (Adventure Creator)','Unity (Game Creator)'],seed:['unity'],
-  draw:[{kind:'roles',file:'native/megulithook/Il2cppDraw.h',sig:'tools/engine-sigs/il2cpp-text.cjs'},{kind:'plugin',file:'native/unitytext/MeguLitUnityText.cs',note:'Mono text plugin'}],hide:[]},
+  draw:[{kind:'roles',file:'native/megulithook/Il2cppDraw.h',sig:'tools/engine-sigs/il2cpp-text.cjs'},{kind:'plugin',file:'native/unitytext/MeguLitUnityText.cs',note:'Mono text plugin'}],
+  hide:[{reader:'higurashi',how:'Unity Mono legacy TextArea renderer',file:'native/unitytext/MeguLitUnityText.cs',caveat:'只适用于旧版 TextController 的 TextArea。正文语言、隐藏和历史界面待实机确认'}]},
  aokana:{label:'Unity (Aokana)',registry:['Unity (Aokana)'],seed:['aokana'],draw:[],
   hide:[{how:'write-back embed waits for the line set twice (layer 1)',file:'native/megulithook/MeguLitEmbedWait.h'}]},
  mages:{label:'MAGES',registry:['MAGES'],seed:['mages'],
@@ -94,6 +95,11 @@ const RULES={
    {how:'choice locate takes the half-read OCR rows of the outlined options (choice.ocrLoose)',file:'native/PageLocator.cs'}]},
  malie:{label:'Malie',registry:['Malie'],seed:[],draw:[],hide:[]},
  shiinario:{label:'ShiinaRio',registry:['ShiinaRio'],seed:[],draw:[],hide:[]},
+ /* 2026-11-29 たいせつなきみのために、ぼくにできるいちばんのこと (LunaHook names it Ciel by sys/kidoku.dat; the hook HBXN-20*0@3D1F7 hands over the
+    whole line, read-only): the engine draws one character per TextOutA call (shadow, then body) at the game's text speed, so the GDI hide
+    keeps hiding characters that continue the line in order past its 3 s single-character window (the second row came out) */
+ ciel:{label:'Ciel',registry:[],seed:[],draw:[],
+  hide:[{how:'GDI hide follows the line in order past the single-character window (MeguLitGdiHideFlags.h CharsInOrder, set by the Ciel engine)',file:'native/megulithook/Ciel.cpp',mark:'MeguLitGdiHide::CharsInOrder = true;',caveat:'超过 3 秒后单独画的一个字，只要正好接着台词顺序（或是台词第一个字），也会被藏；Ciel 画在对话框外、又恰好是台词下一个字的单字会一起被藏（推测，未实测）'}]},
  garbro:{label:'GARbro fallback',registry:[],readers:['garbro'],seed:['garbro'],draw:[],hide:[]},
 };
 /* the profile engine id (core/profiles engineId) -> the rule id here, where they differ */
@@ -121,8 +127,9 @@ function capabilities(engine){const id=ruleId(engine)||Object.keys(RULES).find(k
  const hide=r.hide.filter(h=>exists(h.file,h.mark)).map(h=>({...h}));
  return {id,label:r.label,known:true,readers,pairing:[...new Set(pairing)],draw,hide,live:r.live?{advance:[...r.live.advance],note:r.live.note}:null,genericHide:GENERIC_HIDE.filter(h=>exists(h.file)),seeds:seedCounts(r.seed),defaults:exists('core/profiles/engines/'+id+'.cjs'),input:r.input||''};}
 function inventory(){return Object.keys(RULES).map(capabilities);}
+const hideFor=(caps,reader)=>(caps.hide||[]).find(h=>!h.reader||h.reader===reader);
 const cell=a=>a.length?a.join('<br>'):'—';
 function markdown(rows=inventory()){const head='| 引擎 | 剧本读取（RRFZ） | 画字钩子 | 引擎级隐藏 | 汉化配对 | seed / 默认设置 |\n|---|---|---|---|---|---|';
  const seeds=s=>{const t=Object.entries(s).map(([k,v])=>k+' '+v).join('，');return t||'—';};
- return head+'\n'+rows.map(r=>'| '+r.label+' | '+cell(r.readers)+' | '+cell(r.draw.map(d=>d.kind+' '+path.basename(d.file)+(d.mark?'#'+d.mark:'')))+' | '+cell(r.hide.map(h=>path.basename(h.file)+(h.mark?'#'+h.mark:'')))+' | '+cell(r.pairing)+' | '+seeds(r.seeds)+(r.defaults?'；引擎默认 core/profiles/engines/'+r.id+'.cjs':'')+' |').join('\n');}
-module.exports={RULES,GENERIC_HIDE,LUNA,lunaRule,ruleId,capabilities,inventory,markdown};
+ return head+'\n'+rows.map(r=>'| '+r.label+' | '+cell(r.readers)+' | '+cell(r.draw.map(d=>d.kind+' '+path.basename(d.file)+(d.mark?'#'+d.mark:'')))+' | '+cell(r.hide.map(h=>path.basename(h.file)+(h.mark?'#'+h.mark:'')+(h.reader?'（'+h.reader+'）':'')))+' | '+cell(r.pairing)+' | '+seeds(r.seeds)+(r.defaults?'；引擎默认 core/profiles/engines/'+r.id+'.cjs':'')+' |').join('\n');}
+module.exports={RULES,GENERIC_HIDE,LUNA,lunaRule,ruleId,capabilities,hideFor,inventory,markdown};

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
+const { dialogueQuotes, normalizeTranslation, singleResult, untranslatedJapanese } = require('./translation-format.cjs');
 
 function parseGoogle(body){
  if(!Array.isArray(body?.[0]))throw Error('TRANSLATION_INVALID_RESPONSE');
@@ -49,7 +50,7 @@ function translateFree(text,{fetcher=fetch,source='auto',target='zh',preferred='
   if(visible&&state.queue.has(pending)){pending.foreground.push(visible);state.foreground.add(pending);}
   return pending.promise;
  }
- const providers=preferred==='microsoft'?['microsoft','google','google-web']:['google','microsoft','google-web'];
+ const providers=preferred==='google-only'?['google','google-web']:preferred==='microsoft'?['microsoft','google','google-web']:['google','microsoft','google-web'];
  let providerIndex=0,limited=false,lastStatus=0;
  const job={foreground:visible?[visible]:[],async step(){
   while(providerIndex<providers.length){
@@ -85,9 +86,11 @@ function translateFree(text,{fetcher=fetch,source='auto',target='zh',preferred='
      return;
     }
     const body=await response.json();
-    const translated=provider==='microsoft'?body?.[0]?.translations?.[0]?.text:parseGoogle(body);
-    const result=typeof translated==='string'?translated.trim():'';
+    const translated=provider==='microsoft'?singleResult(singleResult(body)?.translations)?.text:parseGoogle(body);
+    const raw=typeof translated==='string'?translated.trim():'';
+    const result=source==='ja'&&['zh-CN','zh-TW'].includes(target)?dialogueQuotes(raw,text):raw;
     if(!result)throw Error('TRANSLATION_EMPTY');
+    if(source==='ja'&&['zh-CN','en'].includes(target)&&untranslatedJapanese(normalizeTranslation(result),text,target))return;
     state.cache.set(key,result);
     if(state.cache.size>400)state.cache.delete(state.cache.keys().next().value);
     return result;

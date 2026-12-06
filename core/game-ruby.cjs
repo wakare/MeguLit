@@ -3,20 +3,28 @@
 // Readings the game itself prints as ruby (user, 2026-11-03: a kanji has too many readings to guess; the island's name
 // is しま, not とう). Learned per work (game executable hash) so later lines without ruby read the same word the same way.
 const fs=require('fs'),path=require('path');
+const {reusableGameReading}=require('./game-reading.cjs');
 const KANA=/[ぁ-ゟァ-ー]/,KANJI=/[\p{Script=Han}々〆]/u;
 /* fork (wakare): a reading is kana only, with at least one real kana. ATRI marks emphasis with dots over the word, which came
    through as the "reading" ・・,1 (・ is inside ァ-ー) and was then printed over every 右 of the game. Bad entries already
    saved are dropped on load. */
 const READING=/^[ぁ-ゖゝゞァ-ヺーヽヾ・]+$/,REAL_KANA=/[ぁ-ゖァ-ヺ]/;
 const goodReading=r=>typeof r==='string'&&READING.test(r)&&REAL_KANA.test(r);
+// Older script indexes included the attribute delimiters when learning kana readings.
+function restoreReadings(dict) {
+ return Object.fromEntries(Object.entries(dict || {})
+  .filter(([, reading]) => typeof reading === 'string')
+  .map(([base, reading]) => [base, reading.replace(/^(["'])([\p{Script=Hiragana}\p{Script=Katakana}ー・]+)\1$/u, '$2')])
+  .filter(([base, reading]) => goodReading(reading) && reusableGameReading(base, reading)));
+}
 class GameRuby{
  constructor(folder){this.file=folder?path.join(folder,'game-ruby.json'):null;this.works={};
-  try{const v=JSON.parse(fs.readFileSync(this.file,'utf8'));if(v&&v.version===1&&v.works&&typeof v.works==='object')this.works=v.works;}catch{}
-  let dropped=false;for(const dict of Object.values(this.works))if(dict&&typeof dict==='object')for(const [k,r] of Object.entries(dict))if(!goodReading(r)){delete dict[k];dropped=true;}
-  if(dropped)this.save();}
- // Returns the work's whole dictionary (base -> reading) after learning this line's pairs.
+  try{const v=JSON.parse(fs.readFileSync(this.file,'utf8'));if(v?.version===1&&v.works&&typeof v.works==='object')
+   this.works=Object.fromEntries(Object.entries(v.works).map(([key,dict])=>[key,restoreReadings(dict)]));}catch{}}
+ /* Returns the work's reusable readings after learning this line's pairs. */
  learn(key,pairs){if(!/^[a-f0-9]{64}$/.test(String(key||'')))return {};const dict=this.works[key]||(this.works[key]={});let changed=false;
-  for(const [base,reading] of Array.isArray(pairs)?pairs:[]){if(typeof base!=='string'||typeof reading!=='string'||!KANJI.test(base)||!KANA.test(reading)||!goodReading(reading)||base.length>80||reading.length>160)continue;
+  for(const [base,reading] of Array.isArray(pairs)?pairs:[]){if(typeof base!=='string'||typeof reading!=='string'||!KANJI.test(base)||!KANA.test(reading)||base.length>80||reading.length>160)continue;
+   if(!goodReading(reading)||!reusableGameReading(base,reading))continue;
    if(dict[base]!==reading){dict[base]=reading;changed=true;}}
   const keys=Object.keys(dict);if(keys.length>3000)for(const k of keys.slice(0,keys.length-3000)){delete dict[k];changed=true;}
   if(changed)this.save();return dict;}

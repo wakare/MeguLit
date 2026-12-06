@@ -6,7 +6,7 @@
    data/config/settings-reset-backups/<id>/ first so undo restores the exact bytes. */
 const fs=require('node:fs'),path=require('node:path');
 const CONFIG_FILES=['gal-preferences.json','text-defaults.json','v4-preferences.json','native-preferences.json','preferences.json','game-style-profiles.json'];
-const UI_KEYS=['tome-background','tome-menu-background'];
+const UI_KEYS=['megulit','tomoyo','tome-tomoyo','tome'].flatMap(prefix=>[prefix+'-background',prefix+'-menu-background']); // @legacy-tomoyo
 const KEEP_BACKUPS=5;
 function atomic(file,text){fs.mkdirSync(path.dirname(file),{recursive:true});const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,text);fs.renameSync(tmp,file);}
 function readText(file){try{return fs.readFileSync(file,'utf8');}catch{return null;}}
@@ -28,7 +28,8 @@ function reset(root,now=Date.now()){
    atomic(file,JSON.stringify({...doc,entries},null,2));
   }else if(name==='preferences.json'){
    /* lookup API profiles (addresses and models) are user data, not style: keep them */
-   const old=parse(files[name]),keep={};for(const key of ['lookupProfiles'])if(Object.hasOwn(old,key))keep[key]=old[key];
+   const old=parse(files[name]),keep={};/* contextMigrated: the one-time move from 4 to 40 context lines is done; a reset must not run it again on a count chosen after it */
+   for(const key of ['lookupProfiles','contextMigrated','memoryMigrated'])if(Object.hasOwn(old,key))keep[key]=old[key];
    atomic(file,JSON.stringify(keep,null,2));
   }else if(name==='gal-preferences.json'){
    /* the bound game and its process are session state, not a preference */

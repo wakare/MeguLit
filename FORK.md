@@ -3,7 +3,7 @@
 Our own fork of [ilynthn/MeguLit](https://github.com/ilynthn/MeguLit), installed at `E:\MeguLit`.
 Changes stay small and are marked `fork (wakare)` in comments, so upstream updates merge easily.
 
-upstream base: 5fb83e59 (v1.4.26)
+upstream base: b4e997d5 (v1.4.33)
 
 ## What the fork changes
 
@@ -11,6 +11,11 @@ upstream base: 5fb83e59 (v1.4.26)
   shrink, the whole line moves up (never above the game window's top) instead of leaving the translation off screen or
   squeezing it into a tiny scroll box. `web/reader/modules/text-place.js` (anchored layout, e.g. ATRI) and
   `web/reader/modules/game-fit.js` (plain hook reader). Test: `validation/text-place-long-translation.test.cjs`.
+  Since 1.4.33 upstream solves this differently for the anchored layout: the Japanese stays on the game's place and a long
+  translation scrolls in a box (or goes above the Japanese when less than one row fits below). The fork keeps lifting the
+  line first, so upstream's `validation/translation-anchor.test.cjs` checks 1-5 are skipped with a `fork (wakare)` note.
+  In the plain hook reader the fork now lifts only a long Japanese line whose translation is not in yet; once the
+  translation is in, upstream's fitting (smaller type, then above the Japanese) decides.
 - **Lookup card remembers where it was dragged.** The next card opens at that place (pulled back on screen if needed),
   also after a restart (stored in the reader's localStorage, `megulit.fork.lookupPlace`). `web/reader/modules/selection.js`.
   Test: `validation/lookup-card-remember.test.cjs`.

@@ -2,7 +2,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Updates without a restart (services/hot-update.cjs): which installs get the small package, and how it is applied. */
 const test=require('node:test'),assert=require('node:assert/strict');
-const fs=require('fs'),os=require('os'),path=require('path'),crypto=require('crypto'),{spawnSync}=require('child_process');
+const fs=require('fs'),os=require('os'),path=require('path'),crypto=require('crypto');
+const makeZip=require('./helpers/hot-update-zip.cjs');
 const hot=require('../services/hot-update.cjs'),u=require('../services/update.cjs');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const D='ab12cd34ef56'+'0'.repeat(52);
@@ -29,22 +30,13 @@ test('hot update: paths outside page and service files are refused',()=>{
  for(const p of ['MeguLit.exe','native/HookBridge.exe','runtime/node.exe','Anki/anki.exe','data/x.json','web/index.html','web/../MeguLit.exe','web//a.js','web/a\\b.js','web/C:x'])assert.equal(hot.safe(p),false,p);
 });
 
-function makeZip(dir,files,manifest){
- const src=path.join(dir,'src','MeguLit');
- for(const [p,body] of Object.entries(files)){const to=path.join(src,...p.split('/'));fs.mkdirSync(path.dirname(to),{recursive:true});fs.writeFileSync(to,body);}
- fs.writeFileSync(path.join(src,'hot.json'),JSON.stringify(manifest));
- const zip=path.join(dir,'hot.zip');
- /* 2026-11-19 (Signed build of v1.4.17 on the runner: HOT_MANIFEST_MISSING) .NET ZipFile with the MeguLit folder as base, not the Compress-Archive cmdlet, whose module comes from whatever PSModulePath the parent shell left */
- const env={...process.env,S:src,Z:zip};delete env.PSModulePath;
- const r=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','Add-Type -AssemblyName System.IO.Compression.FileSystem; if(Test-Path -LiteralPath $env:Z){Remove-Item -LiteralPath $env:Z -Force}; [IO.Compression.ZipFile]::CreateFromDirectory($env:S,$env:Z,[IO.Compression.CompressionLevel]::Optimal,$true)'],{windowsHide:true,env});
- assert.equal(r.status,0,String(r.stderr));return zip;
-}
 function makeRoot(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'hot-'));fs.writeFileSync(path.join(root,'MeguLit.exe'),'exe');fs.mkdirSync(path.join(root,'web'));fs.writeFileSync(path.join(root,'web','app.js'),'old');return root;}
 
-test('hot update: files are verified, old copies kept, and the exe recorded',{skip:process.platform!=='win32'},()=>{
+test('hot update: files are verified, old copies kept, and the exe recorded',{skip:process.platform!=='win32'},async t=>{
  const root=makeRoot(),body={'web/app.js':'new app','services/new.cjs':'module.exports=1'};
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const zip=makeZip(root,body,{version:'1.5.2',from:'1.5.1',files:Object.entries(body).map(([p,b])=>({path:p,sha256:sha(Buffer.from(b))}))});
- const m=hot.apply(root,zip);assert.equal(m.version,'1.5.2');
+ const m=await hot.apply(root,zip,{digest:sha(fs.readFileSync(zip))});assert.equal(m.version,'1.5.2');
  assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'new app');
  assert.equal(fs.readFileSync(path.join(root,'services','new.cjs'),'utf8'),'module.exports=1');
  assert.equal(fs.readFileSync(path.join(root,'cache','update','hot-rollback','1.5.2','web','app.js'),'utf8'),'old');
@@ -52,12 +44,13 @@ test('hot update: files are verified, old copies kept, and the exe recorded',{sk
  assert.equal(rec.exe,hot.exeStamp(root));assert.equal(rec.version,'1.5.2');
  assert.equal(fs.existsSync(path.join(root,'cache','update','hot-stage')),false);
 });
-test('hot update: a wrong hash or a refused path writes nothing',{skip:process.platform!=='win32'},()=>{
+test('hot update: a wrong hash or a refused path writes nothing',{skip:process.platform!=='win32'},async t=>{
  const root=makeRoot();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let zip=makeZip(root,{'web/app.js':'new'},{version:'1.5.2',files:[{path:'web/app.js',sha256:'0'.repeat(64)}]});
- assert.throws(()=>hot.apply(root,zip),/HOT_HASH_MISMATCH/);
+ await assert.rejects(hot.apply(root,zip,{digest:sha(fs.readFileSync(zip))}),/HOT_HASH_MISMATCH/);
  zip=makeZip(root,{'native/x.dll':'x'},{version:'1.5.2',files:[{path:'native/x.dll',sha256:sha(Buffer.from('x'))}]});
- assert.throws(()=>hot.apply(root,zip),/HOT_PATH_REJECTED/);
+ await assert.rejects(hot.apply(root,zip,{digest:sha(fs.readFileSync(zip))}),/HOT_PATH_REJECTED/);
  assert.equal(fs.readFileSync(path.join(root,'web','app.js'),'utf8'),'old');
  assert.equal(fs.existsSync(path.join(root,'data','hot-update.json')),false);
 });

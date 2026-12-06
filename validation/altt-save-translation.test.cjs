@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { startEdge } = require('./library-views-perf.cjs');
+const { openAppPage } = require('./helpers/edge-page-ready.cjs');
+const { startEdge, listenWeb } = require('./library-views-perf.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
@@ -30,9 +31,9 @@ function pageHtml() {
 <head><meta charset="utf-8"><style>
 body{margin:0;background:#101218;color:#eef0f5;font:18px/1.6 'Microsoft YaHei',sans-serif;}
 .sentence-window{position:fixed;left:40px;bottom:40px;width:720px;padding:12px;}
-body.tomoyo-game-style .tomoyo-cn-row:has(.tomoyo-cn-output:empty){visibility:hidden;}
+body.megulit-game-style .megulit-cn-row:has(.megulit-cn-output:empty){visibility:hidden;}
 </style></head>
-<body class="tomoyo-ui-translation tomoyo-gal-bound tomoyo-game-style">
+<body class="megulit-ui-translation megulit-gal-bound megulit-game-style">
 <div class="sentence-window"><div class="sentence-text"></div></div>
 <script>
 (() => {
@@ -80,15 +81,15 @@ body.tomoyo-game-style .tomoyo-cn-row:has(.tomoyo-cn-output:empty){visibility:hi
 })();
 window.__sent = [];
 window.__autoGuard = {};
-window.__tomoyoTranslateRequest = raw => {
+window.__megulitTranslateRequest = raw => {
   const msg = JSON.parse(raw);
   window.__sent.push(msg);
   if (msg.type === 'translateGuard' && window.__autoGuard[msg.text]) {
     const answer = window.__autoGuard[msg.text];
-    setTimeout(() => window.__tomoyoChinese.deliverBackfill(msg.text, answer, 'guard', { target: window.__tomoyoChinese.translationTarget(), source: 'api', provider: 'deepseek' }), 40);
+    setTimeout(() => window.__megulitChinese.deliverBackfill(msg.text, answer, 'guard', { target: window.__megulitChinese.translationTarget(), source: 'api', provider: 'deepseek' }), 40);
   }
 };
-window.__tomoyoGalPrefs = { display: 'bilingual', translationPrompt: '' };
+window.__megulitGalPrefs = { display: 'bilingual', translationPrompt: '' };
 </script>
 <script src="/m/0.js"></script>
 <script src="/m/1.js"></script>
@@ -97,12 +98,12 @@ window.__tomoyoGalPrefs = { display: 'bilingual', translationPrompt: '' };
 <script src="/m/4.js"></script>
 <script>
 (() => {
-  const b = window.__tomoyoChinese;
-  window.TomeTypewriter.configure({ enabled: false, speed: 120 });
+  const b = window.__megulitChinese;
+  window.MeguLitTypewriter.configure({ enabled: false, speed: 120 });
   b.quietTranslation = true;
   b.isGalBound = () => true;
   b.galLayoutInfo = () => ({ clientX: 0, clientY: 0, clientWidth: 1280, clientHeight: 720, readerX: 64, readerY: 500, readerWidth: 1152, readerHeight: 180 });
-  b.galPreferences = () => ({ ...window.TomoyoGameStyle.defaults, ...window.__tomoyoGalPrefs, translationSize: 24, hookHide: true, pageDimPast: true, typewriter: false });
+  b.galPreferences = () => ({ ...window.MeguLitGameStyle.defaults, ...window.__megulitGalPrefs, translationSize: 24, hookHide: true, pageDimPast: true, typewriter: false });
   window.__ready = true;
 })();
 </script>
@@ -127,19 +128,10 @@ function serve() {
     res.writeHead(404);
     res.end();
   });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
+  return listenWeb(server);
 }
 
-async function openFresh(cdp, url) {
-  await cdp.send('Page.navigate', { url });
-  for (let i = 0; i < 200; i++) {
-    if (await cdp.evaluate('window.__ready === true').catch(() => false)) return;
-    await new Promise(r => setTimeout(r, 10));
-  }
-  throw new Error('reader harness did not initialize');
-}
-
-test('Alt+T settings save re-arms translateGuard and orders visibility notifications before refresh (#1127)', { skip: !hasEdge && 'Edge not installed', timeout: 30000 }, async t => {
+test('Alt+T settings save re-arms translateGuard and orders visibility notifications before refresh (#1127)', { skip: !hasEdge && 'Edge not installed', timeout: 180000 }, async t => {
   const temp = fs.mkdtempSync(path.join(process.env.MEGULIT_WORK || os.tmpdir(), 'megulit-altt-save-'));
   let server, cdp;
   try {
@@ -149,9 +141,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
     const url = `http://127.0.0.1:${server.address().port}/`;
 
     await t.test('refresh after Alt+T settings save re-arms translateGuard when refreshed response is lost', async () => {
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const res = await cdp.evaluate(`(async () => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         const jp = '「今日はいい天気だね。」';
         const zh = '“今天天气真好呢。”';
         document.querySelector('.sentence-text').textContent = jp;
@@ -159,14 +151,14 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
         await window.__clock.tick(280);
         const firstReq = window.__sent.find(m => m.id && m.text === jp);
         b.deliver(firstReq.id, zh, false, '', { target: 'zh', source: 'api', provider: 'deepseek' });
-        const beforeSave = document.querySelector('.tomoyo-cn-output').textContent;
+        const beforeSave = document.querySelector('.megulit-cn-output').textContent;
 
         // Advance past initial 600ms/1500ms/3000ms guard timers, as when the player reads a line and opens Alt+T.
         await window.__clock.tick(3150);
 
         b.openSettings();
         await window.__clock.tick(30);
-        const dialog = document.querySelector('.tomoyo-cn-dialog');
+        const dialog = document.querySelector('.megulit-cn-dialog');
         const form = dialog.querySelector('form');
         form.elements.namedItem('size').value = '22';
         form.elements.namedItem('size').dispatchEvent(new Event('input', { bubbles: true }));
@@ -181,8 +173,8 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
         const afterReq = window.__sent.find(m => m.id && m.text === jp);
         return {
           beforeSave,
-          afterSave: document.querySelector('.tomoyo-cn-output')?.textContent || '',
-          state: document.querySelector('.tomoyo-cn-output')?.dataset.state || '',
+          afterSave: document.querySelector('.megulit-cn-output')?.textContent || '',
+          state: document.querySelector('.megulit-cn-output')?.dataset.state || '',
           guardCount: guards.length,
           guardSerial: guards[0]?.visibleSerial ?? null,
           afterReqId: afterReq?.id ?? null,
@@ -196,9 +188,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
     });
 
     await t.test('line first seen while translation is hidden re-arms guard once visibility returns', async () => {
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const res = await cdp.evaluate(`(async () => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         const jp = '「ここで待っていて。」';
         b.setTranslationVisible(false);
         document.querySelector('.sentence-text').textContent = jp;
@@ -212,8 +204,8 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
         const reqIdx = window.__sent.findIndex(m => m.id && m.text === jp);
         return {
           guardCount: guards.length,
-          text: document.querySelector('.tomoyo-cn-output')?.textContent || '',
-          hidden: document.querySelector('.tomoyo-cn-output')?.hidden,
+          text: document.querySelector('.megulit-cn-output')?.textContent || '',
+          hidden: document.querySelector('.megulit-cn-output')?.hidden,
           visIdx,
           reqIdx,
           visId: window.__sent[visIdx]?.id ?? null,
@@ -228,9 +220,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
     });
 
     await t.test('re-enabling translation after disable suppresses guard while off and re-arms on the same line', async () => {
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const res = await cdp.evaluate(`(async () => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         const jp = '「すぐ戻るよ。」';
         document.querySelector('.sentence-text').textContent = jp;
         b.refresh();
@@ -253,8 +245,8 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
         return {
           guardsWhileOff,
           guardCount: guardsAfterOn.length,
-          text: document.querySelector('.tomoyo-cn-output')?.textContent || '',
-          hidden: document.querySelector('.tomoyo-cn-output')?.hidden,
+          text: document.querySelector('.megulit-cn-output')?.textContent || '',
+          hidden: document.querySelector('.megulit-cn-output')?.hidden,
         };
       })()`);
       assert.equal(res.guardsWhileOff, 0, 'translateGuard must not fire while translation is disabled');
@@ -264,9 +256,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
     });
 
     await t.test('setHookSourcePreview cancels pending guard timers while previewing and re-arms on exit', async () => {
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const res = await cdp.evaluate(`(async () => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         const jp = '「プレビュー確認。」';
         document.querySelector('.sentence-text').textContent = jp;
         b.refresh();
@@ -284,7 +276,7 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
         return {
           guardsInPreview,
           guardCount: guardsAfterPreview.length,
-          text: document.querySelector('.tomoyo-cn-output')?.textContent || '',
+          text: document.querySelector('.megulit-cn-output')?.textContent || '',
         };
       })()`);
       assert.equal(res.guardsInPreview, 0, 'pending guard timers must be cleared during source preview');
@@ -293,9 +285,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
     });
 
     await t.test('setTranslationVisible advances serial to cancel in-flight requests and precedes paged refresh requests', async () => {
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const single = await cdp.evaluate(`(async () => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         const jp = '「風が冷たいね。」';
         document.querySelector('.sentence-text').textContent = jp;
         b.refresh();
@@ -312,9 +304,9 @@ test('Alt+T settings save re-arms translateGuard and orders visibility notificat
       assert.ok(single.offId > single.reqId, `disabled=true must advance serial past in-flight request (${single.offId} <= ${single.reqId})`);
       assert.equal(single.guardsWhileHidden, 0, 'translateGuard must not fire while translation is hidden');
 
-      await openFresh(cdp, url);
+      await openAppPage(cdp, 'fixture', url);
       const paged = await cdp.evaluate(`(() => {
-        const b = window.__tomoyoChinese;
+        const b = window.__megulitChinese;
         b.setTranslationVisible(false);
         b.islandPage.accept({ hookSourceEngine: 'nvl', hookSource: '「雨が降ってきた。」', hookSequence: 1, hookFlowPageStart: true });
         window.__sent.length = 0;

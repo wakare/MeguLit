@@ -20,6 +20,23 @@ test('scrub replaces user name, profile paths and e-mails but keeps hook codes',
  assert.match(out,/C:\\Users\\Public\\Documents/);
 });
 
+test('Naninovel drop metadata is exported with the local text preview removed', t => {
+ const {root,db}=fixture(t);
+ const file=path.join(root,'logs','hook-diagnostics.log');
+ const metadata={setter:'TMP_Text:set_text',component:12,gameAssemblyRvas:'123,456',length:28,lines:2};
+ const line='2026-11-01T10:02:01.0000000Z naninovel-drop '+JSON.stringify(metadata);
+ const privateText='未公開の本文\r\n"}\t機密';
+ fs.appendFileSync(file,line+'\tpreview='+JSON.stringify(privateText)+'\r\n');
+
+ for(const bundle of [diag.build(root,db,'a',{who,now:new Date('2026-11-01T12:00:00Z')}),diag.buildAll(root,db,{who})]){
+  const logs=diag.zipEntries(fs.readFileSync(bundle.path)).find(entry=>entry.name==='logs/hook-diagnostics.log');
+  assert.ok(logs.data.toString('utf8').split('\n').includes(line));
+  assert.doesNotMatch(logs.data.toString('utf8'),/未公開|機密|preview=/);
+ }
+ assert.ok(fs.readFileSync(file,'utf8').includes(JSON.stringify(privateText)),'the excerpt stays in the local log');
+ db.close();
+});
+
 test('run windows follow launches and stop at the next game',()=>{
  const t=Date.parse('2026-11-01T10:00:00Z'),e=(gameId,stage,min)=>({gameId,stage,at:t+min*60000});
  const w=diag.runWindows([e('a','launch-request',0),e('a','new-window-ready',1),e('b','launch-request',30),e('a','launch-request',60)],'a',t+90*60000);
@@ -109,7 +126,7 @@ test('upload is not configured without an endpoint and posts multipart when it i
 test('bridge and UI are wired',()=>{
  const bridge=fs.readFileSync(path.join(__dirname,'../services/bridge.cjs'),'utf8');
  for(const action of ['adaptation_overview','diagnostics_build','diagnostics_reveal','diagnostics_upload'])assert.ok(bridge.includes(`case '${action}'`),action);
- assert.match(bridge,/'\/select,'\+file\]/);
+ assert.match(bridge,/case 'diagnostics_reveal':[^\n]*explorer\.cjs'\)\.reveal\(file,spawn\)/);
  const ui=fs.readFileSync(path.join(__dirname,'../web/diagnostics-ui.js'),'utf8');
  for(const file of ['diagnostics-ui.js','adaptation-overview.js']){const src=fs.readFileSync(path.join(__dirname,'../web',file),'utf8').replace(/^\/\/ SPDX[^\n]*\n/,'');assert.doesNotMatch(src,/(^|[^:])\/\/(?!\/)/m,file+': no inline // comments');}
  assert.match(fs.readFileSync(path.join(__dirname,'../web/game-detail.js'),'utf8'),/openDiagnostics\(/);
@@ -122,7 +139,7 @@ test('lookup card pins the selected occurrence locally and both diagnostic ZIP b
  const session=new Session(),reader={root,gameId:'a',sentenceMarks:session,active:()=>true,v4:Reader.prototype.v4,runtime:{config:()=>({})}};
  const first=session.observe('a','same:1',{hookSequence:1,scriptCursor:20},'v4.g2');
  const second=session.observe('a','same:2',{hookSequence:2,scriptCursor:21},'v4.g2');
- const bridge={},actions=[],nodes=[],window={__tomoyoChinese:bridge,__tomoyoTranslateRequest:raw=>{
+ const bridge={},actions=[],nodes=[],window={__megulitChinese:bridge,__megulitTranslateRequest:raw=>{
   const {id,action,args}=JSON.parse(raw);actions.push(action);
   if(action==='markSentence')Reader.prototype.message.call(reader,{type:'v4',id,action,args}).then(v=>bridge.v4Deliver(...v.replies[0].args));
  }};
@@ -133,7 +150,7 @@ test('lookup card pins the selected occurrence locally and both diagnostic ZIP b
  });
  const card={querySelector:s=>s==='footer'?{before(){}}:null};
  bridge.decorateWordActions(card,{text:'PRIVATE-TEXT',sentenceMark:{episode:first,translationSource:'cache',translationOrigin:'official',save:'PRIVATE-SAVE',path:root}},{});
- const mark=nodes.find(n=>n.className==='tomoyo-mark-sentence');assert.ok(mark);
+ const mark=nodes.find(n=>n.className==='megulit-mark-sentence');assert.ok(mark);
  Reader.prototype.event.call({...reader,active:()=>true},{type:'sentenceHideObservation',episode:first,original:'visible'});
  await Reader.prototype.message.call(reader,{type:'sentenceDisplayObservation',episode:first,rect:{x:12,y:23,width:400,height:30},translationSource:'cache',translationOrigin:'official'});
  assert.equal(session.rows.get(second).original,undefined);

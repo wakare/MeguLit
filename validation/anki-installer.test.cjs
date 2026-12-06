@@ -1,5 +1,9 @@
 'use strict';
+process.env.MEGULIT_RELAY_BASE??='off';/* the service it starts never reaches the real relay (tools/no-live-relay.cjs) */
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+/* a test that loses its fakes must fail here, not download the 200 MB installer and start it */
+require('node:child_process').spawn=file=>{throw Error('a test reached the real program '+file);};
+globalThis.fetch=async url=>{throw Error('a test reached the real network '+url);};
 const wait=async(m,phase)=>{for(let i=0;i<100;i++){if(m.status().phase===phase)return;await new Promise(r=>setTimeout(r,20));}};
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'anki 安装-'));
@@ -68,8 +72,8 @@ for(const scenario of [
   const probe=t.mock.method(childProcess,'execFile',(_exe,_args,_options,callback)=>{
    queueMicrotask(()=>callback(Error('unexpected disk probe')));
   });
-  t.mock.method(childProcess,'spawn',(exe,args)=>{
-   calls.push({exe,args});
+  t.mock.method(childProcess,'spawn',(exe,args,options)=>{
+   calls.push({exe,args,options});
    const child=new EventEmitter();
    queueMicrotask(()=>{
     if(scenario.spawnError){child.emit('error',Error('MSI launch failed'));return;}
@@ -106,7 +110,9 @@ for(const scenario of [
   else{
    assert.equal(calls.length,1);
    assert.equal(path.basename(calls[0].exe),'msiexec.exe');
-   assert.deepEqual(calls[0].args,['/i',path.join(root,'data','cache','anki-installer',m.PACKAGE.name),'/passive','/norestart','INSTALLFOLDER='+folder]);
+   assert.match(folder,/ /);
+   assert.equal(calls[0].options.windowsVerbatimArguments,true);
+   assert.equal(calls[0].args.join(' '),'/i "'+path.join(root,'data','cache','anki-installer',m.PACKAGE.name)+'" /passive /norestart INSTALLFOLDER="'+folder+'"');
   }
   assert.equal(probe.mock.callCount(),0);
   if(scenario.entry==='occupied')assert.equal(fs.readFileSync(marker,'utf8'),'existing files');
@@ -138,7 +144,7 @@ test('the install dialog shows the failed Anki directory and a way forward',asyn
  for(const [language,message] of Object.entries(messages)){
   document.documentElement.lang=language;
   const ask={addEventListener(_event,handler){this.onclick=handler;}},go={},line={},bar={querySelector:()=>({style:{}})};
-  const elements={'[data-install-ask]':ask,'[data-install-go]':go,'[data-install-state]':line,'.anki-install-bar':bar,'[data-connect]':{},'[data-launch]':{}};
+  const elements={'[data-install-ask]':ask,'[data-install-go]':go,'[data-install-state]':line,'.anki-install-bar':bar,'[data-connect]':{},'[data-launch]':{},'[data-reconnect]':{}};
   const querySelector=selector=>elements[selector]||null;
   const landing={matches:()=>true,classList:{add:noop,remove:noop},removeAttribute:noop,querySelector};
   const target={firstElementChild:landing,querySelector};
@@ -183,7 +189,7 @@ test('the bridge connects an existing Anki using the runtime path',async t=>{
  });
  const runner={find:()=>exe,start:async options=>{
   assert.equal(connectPath,exe);
-  assert.deepEqual(options,{hide:false});
+  assert.deepEqual(options,{source:'installer'});
   launched=true;
  }};
  await dispatch({action:'anki_install'},{ankiProcess:()=>runner});

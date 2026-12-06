@@ -35,9 +35,11 @@ function installFolder(root){
 /* msiexec with its own progress bar; 0 and 3010 (restart later) are success, 1602 is "cancelled" (the permission prompt) */
 async function runInstaller(root,file){
  const folder=installFolder(root);
- const args=['/i',file,'/passive','/norestart','INSTALLFOLDER='+folder];
+ // A value with spaces must reach msiexec as NAME="value". Node would quote the whole argument instead,
+ // and msiexec then shows its usage dialog instead of installing. A Windows path cannot contain a quote.
+ const args=['/i','"'+file+'"','/passive','/norestart','INSTALLFOLDER="'+folder+'"'];
  await new Promise((resolve,reject)=>{
-  const child=spawn(path.join(process.env.SystemRoot||'C:\\Windows','System32','msiexec.exe'),args,{windowsHide:false,stdio:'ignore'});
+  const child=spawn(path.join(process.env.SystemRoot||'C:\\Windows','System32','msiexec.exe'),args,{windowsVerbatimArguments:true,windowsHide:false,stdio:'ignore'});
   child.on('error',reject);
   child.on('exit',code=>{
    log(root,'msiexec exit '+code);
@@ -50,6 +52,7 @@ async function runInstaller(root,file){
 /* start(root,{runtime,fetcher}) begins (or joins) the job: download, install, AnkiConnect, start and connect */
 function start(root,{runtime=null,fetcher=fetch,install=runInstaller,china=inChina(),
  find=()=>runtime?runtime.ankiProcess().find():ankiProcess.find('',process.env,undefined,root)}={}){
+ if(process.platform==='darwin')throw Error('ANKI_MAC_SETUP');
  if(job)return status();
  state={phase:'downloading',received:0,total:PACKAGE.size,error:''};
  job=(async()=>{try{
@@ -67,7 +70,7 @@ function start(root,{runtime=null,fetcher=fetch,install=runInstaller,china=inChi
    }
    // An existing Anki 25.x launcher can still need packages on first start.
    if(china){process.env.UV_DEFAULT_INDEX??='https://pypi.tuna.tsinghua.edu.cn/simple';process.env.UV_INDEX_URL??='https://pypi.tuna.tsinghua.edu.cn/simple';}
-   if(runner)await runner.start({hide:false});
+   if(runner)await runner.start({source:'installer'});
    state.phase='done';log(root,'done');
   }catch(e){state.phase='error';const message=String(e.message||e);state.error=message.startsWith('ANKI_INSTALL_TARGET_FAILED ')?message:message.slice(0,120);log(root,'error '+state.error);}finally{job=null;}})();
  return status();

@@ -7,6 +7,8 @@
 #include "MeguLitDrawSkip.h"
 #include "MeguLitMarks.h"
 int MeguLitEmbedArm(HookParam &hp, TextBuffer &buff, const ThreadParam &tp);
+void ObserveNaninovelDrop(hook_context *context, const HookParam &hp, const ThreadParam &tp, const TextBuffer &buffer);
+ThreadParam MeguLitEmbedTp{};
 extern WinMutex viewMutex;
 
 // - Unnamed helpers -
@@ -399,6 +401,8 @@ void TextHook::Send(hook_context *context)
 			}
 		}
 
+		if (hp.jittype == JITTYPE::UNITY)
+			ObserveNaninovelDrop(context, hp, tp, buff);
 		TextOutput(tp, hp, buffer, buff.size);
 		/* MeguLit (MeguLitDrawSkip.h): an engine draw call that registered how to draw nothing does so for a stream the host switched on, and for
 		   the other lines of the same drawing object while that lock is fresh; every other hook returns at once */
@@ -446,7 +450,10 @@ void TextHook::Send(hook_context *context)
 					memset((char *)lpDataIn + size_origin - zeros, 0, zeros);
 				}
 				else if (hp.embed_fun)
+				{
+					MeguLitEmbedTp = tp; /* MeguLit (Il2cppUiHide.h): the stream the bridge switched on, for an embed function that hides instead of writing */
 					hp.embed_fun(context, buff, &hp);
+				}
 				else if (hp.type & CSHARP_STRING)
 				{
 					unity_ui_string_embed_fun(context->argof(hp.offset, hp), buff);

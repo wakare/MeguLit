@@ -1,7 +1,7 @@
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.TomoyoGameStyle = api;
+  else root.MeguLitGameStyle = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
   const defaults = Object.freeze({
@@ -9,21 +9,25 @@
     /* 2026-11-28 option overlay (choice-overlay.js): its translation and furigana, adjustable like the line's. Empty colour / font = as
        before (the translation colour, the option's own font); scales are % of the size picked from the option's row; offsets px. */
     choiceCnColor:'',choiceCnScale:100,choiceCnFont:'',choiceCnX:0,choiceCnY:0,choiceRubyScale:100,choiceRubyFont:'',choiceRubyX:0,choiceRubyY:0,
-    typewriter:true,typewriterSpeed:35, layoutVersion: 22, style: 'classic', display: 'bilingual', translationInline: false, japaneseOneLine: false, furigana: true, japaneseSize: 34,
-    translationSize: 30, rubyScale: .55, rubyOffsetX:0, rubyOffsetY:3, rubyRowOffsets:'',rubyRowOffsetsX:'', lineHeight: 0, lineHeightMode:'offset', translationLineHeight:0, japaneseSpacing:0, japaneseSpacingPx:0,chineseSpacingPx:0, gap: -2, translationWidth: 75,
-    paddingX: 20, paddingY: 10, textColor: '#fffaf2', readTextColor: '', speechTextColor: '', narrationTextColor: '', textGradient:false, textGradientTop:'#fffaf2', textGradientBottom:'#a8c8ff', readTextGradient:false, readTextGradientTop:'#b0e2ff', readTextGradientBottom:'#639bd1', textGradientStart:0, readTextGradientStart:0, shadow: 'outline', autoScale: true,
+    /* 2026-12-03 menu and interface text (art-text.js: menus, galleries, system screens, text on pictures), adjustable like the options'.
+       Empty font / colour = as before (the line's fonts, the colour read from the game's own text); scale is % of the size taken from
+       the game's row; menuCnPlace 'auto' = where MeguLit puts each kind of text, 'below' / 'side' = under or beside the original; offsets px. */
+    menuJpFont:'',menuCnFont:'',menuCnColor:'',menuCnScale:100,menuCnPlace:'auto',menuCnX:0,menuCnY:0,
+    typewriter:true,typewriterSpeed:35, layoutVersion: 22, style: 'classic', display: 'bilingual', translationInline: false, japaneseOneLine: false, translationAutoShrink: true, furigana: true, japaneseSize: 34,
+    translationSize: 30, rubyScale: .55, rubyOffsetX:0, rubyOffsetY:3, rubyRowOffsets:'',rubyRowOffsetsX:'', lineHeight: null, lineHeightMode:'offset', translationLineHeight:0, japaneseSpacing:0, japaneseSpacingPx:0,chineseSpacingPx:0, gap: -2, translationWidth: 75,
+    paddingX: 20, paddingY: 10, textColor: '#fffaf2', colorSource: '', readTextColor: '', speechTextColor: '', narrationTextColor: '', textGradient:false, textGradientTop:'#fffaf2', textGradientBottom:'#a8c8ff', readTextGradient:false, readTextGradientTop:'#b0e2ff', readTextGradientBottom:'#639bd1', textGradientStart:0, readTextGradientStart:0, shadow: 'outline', autoScale: true,
     bindEnabled: false, interfaceMode:'normal', gameProcess: '', x: 4, y: 70, width: 92, height: 27, anchorDX: 0, anchorDY: 0,
-    autoGameStyle:true, livePosition:false, hookProfile:'read', embedTranslation:false, hookAutoStart:true, hookHide:true, hookFast:true, mask: false, maskMode: 'hook', maskColor: '#171923',
+    autoGameStyle:true, livePosition:false, hookProfile:'read', embedTranslation:false, hookAutoStart:true, hookHide:true, hookFast:true, mask: false, maskMode: 'hook',
     scanAuto: true, scanX: 2, scanY: 60, scanWidth: 96, scanHeight: 38, blurRadius: 13, maskPadding: 6, fastMask:true,
     maskVersion:26, maskStyle:'blend', japaneseBold:false, chineseBold:false, translationBlur:false,
     hideWaitMarker:false,relocateWaitMarker:false,waitCoverStyle:'frame',
-    japaneseFont:'originalGothic', japaneseFontSource:'game', chineseFont:'notoSansSC', rubyFont:'notoSansJP', englishFont:'inherit',
+    japaneseFont:'notoSansJP', japaneseFontSource:'game', chineseFont:'notoSansSC', rubyFont:'notoSansJP', englishFont:'inherit',
     englishEnabled:false, englishSize:34, englishSpacingPx:0, englishBold:false,
     englishOutline:true, englishOutlineColor:'#ffffff', englishOutlineWidth:1,
     japaneseOutline:true, chineseOutline:true, japaneseOutlineColor:'#ffffff', chineseOutlineColor:'#ffffff', rubyOutline:true, rubyOutlineColor:'#ffffff', rubyOutlineWidth:.45,
     japaneseOutlineWidth:1, chineseOutlineWidth:1
   });
-  const ranges = { choiceCnScale:[50,200],choiceRubyScale:[50,200],choiceCnX:[-200,200],choiceCnY:[-120,120],choiceRubyX:[-60,60],choiceRubyY:[-60,60], typewriterSpeed:[5,120], japaneseSize:[14,60], translationSize:[12,60], englishSize:[12,60], englishSpacingPx:[-15,25],englishOutlineWidth:[0,4],rubyScale:[.2,.85], rubyOffsetX:[-40,40],rubyOffsetY:[-100,100],
+  const ranges = { menuCnScale:[50,200],menuCnX:[-200,200],menuCnY:[-120,120],choiceCnScale:[50,200],choiceRubyScale:[50,200],choiceCnX:[-200,200],choiceCnY:[-120,120],choiceRubyX:[-60,60],choiceRubyY:[-60,60], typewriterSpeed:[5,120], japaneseSize:[14,60], translationSize:[12,60], englishSize:[12,60], englishSpacingPx:[-15,25],englishOutlineWidth:[0,4],rubyScale:[.2,.85], rubyOffsetX:[-40,40],rubyOffsetY:[-100,100],
     lineHeight:[-1.9,4], translationLineHeight:[-.8,3], japaneseSpacing:[-.05,.5],japaneseSpacingPx:[-15,25],chineseSpacingPx:[-15,25], gap:[-28,40], translationWidth:[0,100], paddingX:[-200,200], paddingY:[-40,60],
     x:[0,95], y:[0,95], width:[20,100], height:[10,90],
     scanX:[0,95], scanY:[0,95], scanWidth:[5,100], scanHeight:[5,100], blurRadius:[5,30], maskPadding:[0,10],japaneseOutlineWidth:[0,4],chineseOutlineWidth:[0,4],rubyOutlineWidth:[0,2] };
@@ -38,13 +42,14 @@
     }
     for (const key of ['typewriter','furigana','autoScale','fastMask','scanAuto','ocrReadLines']) result[key] = value[key] !== false; /* ocrReadLines (2026-11-19): text read from the picture as reader lines, on unless set false */
     for (const key of ['hideWaitMarker','relocateWaitMarker','translationInline','japaneseOneLine']) result[key] = value[key] === true;
+    result.translationAutoShrink = value.translationAutoShrink !== false; /* Alt+T 「译文自动缩小」 (2026-11-30): on unless set false */
     for(const key of ['textGradient','readTextGradient'])result[key]=value[key]===true;
     // Where the top colour starts turning into the bottom colour, as % of the line height (0 = from the top).
     for(const key of ['textGradientStart','readTextGradientStart'])if(Number.isFinite(Number(value[key])))result[key]=Math.max(0,Math.min(95,Number(value[key])));
     for(const key of ['textGradientTop','textGradientBottom','readTextGradientTop','readTextGradientBottom'])if(/^#[0-9a-f]{6}$/i.test(value[key]))result[key]=value[key];
-    if(typeof value.translationPrompt==='string')result.translationPrompt=value.translationPrompt.trim().slice(0,2000);
+    if(typeof value.translationPrompt==='string')result.translationPrompt=value.translationPrompt.trim();
     if(['game','originalGothic','originalMincho','yuGothic','yuMincho','meiryo'].includes(value.choiceFont)||/^game:[0-9a-f]{10}$/.test(value.choiceFont))result.choiceFont=value.choiceFont;
-    for(const key of ['choiceSelectedColor','choiceUnselectedColor','choiceCnColor'])if(/^#[0-9a-f]{6}$/i.test(value[key]))result[key]=value[key];
+    for(const key of ['choiceSelectedColor','choiceUnselectedColor','choiceCnColor','menuCnColor'])if(/^#[0-9a-f]{6}$/i.test(value[key]))result[key]=value[key];
     /* E264 per-row furigana Y offsets, px, comma separated, row 1 first */
     if(typeof value.rubyRowOffsets==='string')result.rubyRowOffsets=value.rubyRowOffsets.split(',').slice(0,16).map(n=>Math.max(-100,Math.min(100,Number(n)||0))).join(',').replace(/^(0,)*0$/,'');
 if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowOffsetsX.split(',').slice(0,16).map(n=>Math.max(-100,Math.min(100,Number(n)||0))).join(',').replace(/^(0,)*0$/,'');
@@ -66,6 +71,9 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
     for(const key of ['japaneseOutline','chineseOutline','englishOutline'])result[key]=value[key]!==false;
     if(fontOptions.chineseFont.some(([id])=>id===value.choiceCnFont))result.choiceCnFont=value.choiceCnFont;
     if(fontOptions.rubyFont.some(([id])=>id===value.choiceRubyFont))result.choiceRubyFont=value.choiceRubyFont;
+    if(fontOptions.japaneseFont.some(([id])=>id===value.menuJpFont))result.menuJpFont=value.menuJpFont;
+    if(fontOptions.chineseFont.some(([id])=>id===value.menuCnFont))result.menuCnFont=value.menuCnFont;
+    if(['below','side'].includes(value.menuCnPlace))result.menuCnPlace=value.menuCnPlace;
     for(const key of ['japaneseFont','chineseFont','rubyFont','englishFont']){
       if(fontOptions[key].some(([id])=>id===value[key])||key!=='englishFont'&&/^game:[0-9a-f]{10}$/.test(value[key])||(key==='japaneseFont'||key==='rubyFont')&&/^engine:[^"\<>;{}]{1,64}$/.test(value[key]))result[key]=value[key];
     }
@@ -83,6 +91,9 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
     result.mask = false;
     // 'user' once the user set a text size by hand: automatic calibration then keeps it (issue 119).
     result.sizeSource = value.sizeSource === 'user' ? 'user' : '';
+    /* 2026-11-29 (群友, 1.4.26: 「会设置的颜色跟原文颜色变来变去」) who chose the text colours: 'user' = picked in Alt+T or Settings,
+       kept over the game's colour for every line; '' = measured or default, and with 同步原文样式 each line takes the game's colour. */
+    result.colorSource = value.colorSource === 'user' ? 'user' : '';
     if (value.layoutVersion !== 22) {
       result.japaneseSize = Math.max(34, result.japaneseSize);
       result.translationSize = Math.max(30, result.translationSize);
@@ -90,7 +101,7 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
     /* 2026-11-20 (user: 假名注音默认往下调一点、译文和日文间距默认也小点): a saved settings blob from before moves once, ruby 3 px lower and the gap 8 px smaller (old default 6 = new default -2); typed values are saved with the mark and never move */
     if (value.spacingDefaults !== 1 && value.layoutVersion !== undefined) { const n = v => Number.isFinite(Number(v)) && v !== '' && v !== null ? Number(v) : null; result.gap = Math.max(-28, Math.min(40, (n(value.gap) ?? 6) - 8)); result.rubyOffsetY = Math.max(-100, Math.min(100, Math.round(((n(value.rubyOffsetY) ?? 0) + 3) * 10) / 10)); }
     result.spacingDefaults = 1; /* written by this version: core/gal-native.cjs moves only older saved spacing, once */
-    for (const key of ['textColor','maskColor']) if (/^#[0-9a-f]{6}$/i.test(value[key])) result[key] = value[key];
+    for (const key of ['textColor']) if (/^#[0-9a-f]{6}$/i.test(value[key])) result[key] = value[key];
     // Colour of lines the game marks as already read; empty = same as textColor.
     if (value.readTextColor === '' || /^#[0-9a-f]{6}$/i.test(value.readTextColor)) result.readTextColor = value.readTextColor;
     for (const key of ['speechTextColor','narrationTextColor']) if (value[key] === '' || /^#[0-9a-f]{6}$/i.test(value[key])) result[key] = value[key];
@@ -114,7 +125,7 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
     return /^(?:[^\s　「『（(“"]{1,16}[\s　]*)?[「『（(“"]/.test(t) && /[」』）)”"][\s　。、！？!?…―ー]*$/.test(t) ? 'speech' : 'narration';
   }
   function lineColor(settings, text='', engineColor='') {
-    if (!settings || settings.autoGameStyle === false) return '';
+    if (!settings || settings.autoGameStyle === false || settings.colorSource === 'user') return '';
     const own = settings.textGradient || settings.readTextGradient || !!settings.readTextColor && String(settings.readTextColor).toLowerCase() !== String(settings.textColor).toLowerCase();
     const hex = c => /^#[0-9a-f]{6}$/i.test(String(c || ''));
     const lum = c => { const v = [1,3,5].map(i => parseInt(String(c).slice(i, i + 2), 16)); return v[0] * .2126 + v[1] * .7152 + v[2] * .0722; };
@@ -126,21 +137,24 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
   function paintFor(settings, read=false, engineColor='') {
     // An actual engine colour takes priority over a learned/manual gradient for that sentence.
     /* Saved read colours can come from calibration; they must not suppress this sentence's draw evidence. */
-    if(settings.autoGameStyle!==false&&/^#[0-9a-f]{6}$/i.test(engineColor))return {color:engineColor,gradient:'none',fill:'currentColor'};
+    if(settings.autoGameStyle!==false&&settings.colorSource!=='user'&&/^#[0-9a-f]{6}$/i.test(engineColor))return {color:engineColor,gradient:'none',fill:'currentColor'};
     const prefix=read?'readText':'text',on=settings[prefix+'Gradient'];
     return {color:read?(settings.readTextColor||settings.textColor):settings.textColor,
       gradient:on?'linear-gradient(to bottom, '+settings[prefix+'GradientTop']+' '+(Number(settings[prefix+'GradientStart'])||0)+'%, '+settings[prefix+'GradientBottom']+' 100%)':'none',fill:on?'transparent':'currentColor'};
   }
   function paintVariables(paint) {
     const gradient=paint.gradient!=='none';
-    return {'--tomoyo-gal-color':paint.color,'--tomoyo-gal-gradient':paint.gradient,'--tomoyo-gal-fill':paint.fill,
-      '--tomoyo-gal-jp-stroke':gradient?'0px':'var(--tomoyo-jp-stroke)',
-      '--tomoyo-gal-cn-stroke':gradient?'0px':'var(--tomoyo-cn-stroke)',
-      '--tomoyo-gal-jp-filter':gradient?'var(--tomoyo-gradient-jp-outline)':'none',
-      '--tomoyo-gal-cn-filter':gradient?'var(--tomoyo-gradient-cn-outline)':'none'};
+    return {'--megulit-gal-color':paint.color,'--megulit-gal-gradient':paint.gradient,'--megulit-gal-fill':paint.fill,
+      '--megulit-gal-jp-stroke':gradient?'0px':'var(--megulit-jp-stroke)',
+      '--megulit-gal-cn-stroke':gradient?'0px':'var(--megulit-cn-stroke)',
+      '--megulit-gal-jp-filter':gradient?'var(--megulit-gradient-jp-outline)':'none',
+      '--megulit-gal-cn-filter':gradient?'var(--megulit-gradient-cn-outline)':'none'};
   }
-  function lineHeightFor(settings, ruby=false) {
-    return Math.max(.05, 1.95 + settings.lineHeight + (ruby ? .6 : 0));
+  function lineHeightFor(settings, ruby=false, layout) {
+    const automatic = ruby ? layout?.defaultRubyLineOffset : layout?.defaultLineOffset;
+    const room = ruby ? .6 : 0;
+    const offset = Number.isFinite(settings.lineHeight) ? settings.lineHeight + room : automatic ?? room;
+    return Math.max(.05, 1.95 + offset);
   }
   function insets(settings, scale=1) {
     const x=settings.paddingX*scale,y=settings.paddingY*scale;
@@ -173,8 +187,8 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
     /* 2026-11-13 (9-nine zh-TW line drew 問 as 履, 千恋 lines had single smaller glyphs): a system font named "SubahibiFont" is a
        borrowed-code patch font (PostScript SimHei) that covers only some characters with other glyphs; Chinese never falls back
        to it, and Microsoft YaHei (full GBK, simplified and traditional) comes before SimHei (GB2312 only), so a line keeps one font. */
-    classic: { ja:'"MS Mincho","ＭＳ 明朝","Yu Mincho","Noto Serif JP",serif', zh:'"TomoyoSubahibiCN","Microsoft YaHei","SimHei",sans-serif' },
-    clean: { ja:'"MS Gothic","ＭＳ ゴシック","Yu Gothic","Meiryo",sans-serif', zh:'"TomoyoSubahibiCN","Microsoft YaHei","SimHei",sans-serif' }
+    classic: { ja:'"MS Mincho","ＭＳ 明朝","Yu Mincho","Noto Serif JP",serif', zh:'"MeguLitSubahibiCN","Microsoft YaHei","SimHei",sans-serif' },
+    clean: { ja:'"MS Gothic","ＭＳ ゴシック","Yu Gothic","Meiryo",sans-serif', zh:'"MeguLitSubahibiCN","Microsoft YaHei","SimHei",sans-serif' }
   };
   const shadows = {
     outline:'-1px 0 0 #171721b3,1px 0 0 #171721b3,0 -1px 0 #171721b3,0 1px 0 #171721b3,0 2px 3px #0009',
@@ -183,20 +197,23 @@ if(typeof value.rubyRowOffsetsX==='string')result.rubyRowOffsetsX=value.rubyRowO
   const japaneseFonts={originalGothic:'"MS Gothic","ＭＳ ゴシック",sans-serif',originalMincho:'"MS Mincho","ＭＳ 明朝",serif',yuMincho:'"Yu Mincho",serif',yuGothic:'"Yu Gothic",sans-serif',meiryo:'Meiryo,sans-serif'};
   const chineseFonts={patch:fonts.classic.zh,simhei:'SimHei,sans-serif',yahei:'"Microsoft YaHei",sans-serif',simsun:'SimSun,serif',kaiti:'KaiTi,serif'};
   const fontOptions={
+    /* Noto Sans JP ships in web/fonts and is the default for the Japanese line when the game names no font of its own: MS Gothic,
+       the old default, is drawn from its bitmap strikes at 22 px and under. Listed first and marked bundled. */
     japaneseFont:[
-      ['originalGothic','MS Gothic','sans'],['originalMincho','MS Mincho','serif'],
+      ['notoSansJP','Noto Sans JP','sans','bundled'],['originalGothic','MS Gothic','sans'],['originalMincho','MS Mincho','serif'],
       ['yuGothic','Yu Gothic','sans'],['yuMincho','Yu Mincho','serif'],['meiryo','Meiryo','sans'],
       ['yuGothicUI','Yu Gothic UI','sans'],['meiryoUI','Meiryo UI','sans'],['msPGothic','MS PGothic','sans'],
       ['msUIGothic','MS UI Gothic','sans'],['msPMincho','MS PMincho','serif'],['bizUDGothic','BIZ UDゴシック','sans'],
       ['bizUDPGothic','BIZ UDPゴシック','sans'],['bizUDMincho','BIZ UD明朝','serif'],['bizUDPMincho','BIZ UDP明朝','serif'],
-      ['notoSansJP','Noto Sans JP','sans','bundled'],['notoSerifJP','Noto Serif JP','serif','bundled'],
+      ['notoSerifJP','Noto Serif JP','serif','bundled'],
     ],
+    /* Noto Sans SC ships in web/fonts as well: the default font of the translation, listed first and marked bundled */
     chineseFont:[
-      ['patch','font.ttf','patch'],['simhei','SimHei','sans'],['yahei','Microsoft YaHei','sans'],
+      ['notoSansSC','Noto Sans SC','sans','bundled'],['patch','font.ttf','patch'],['simhei','SimHei','sans'],['yahei','Microsoft YaHei','sans'],
       ['simsun','SimSun','serif'],['kaiti','KaiTi','serif'],['yaheiUI','Microsoft YaHei UI','sans'],
       ['dengxian','DengXian','sans'],['nsimsun','NSimSun','serif'],['fangsong','FangSong','serif'],
       ['jhenghei','Microsoft JhengHei','sans'],['jhengheiUI','Microsoft JhengHei UI','sans'],
-      ['mingliu','MingLiU','serif'],['pmingliu','PMingLiU','serif'],['notoSansSC','Noto Sans SC','sans',true],
+      ['mingliu','MingLiU','serif'],['pmingliu','PMingLiU','serif'],
       ['notoSerifSC','Noto Serif SC','serif',true],['notoSansTC','Noto Sans TC','sans',true],['notoSerifTC','Noto Serif TC','serif',true],
     ],
     englishFont:[

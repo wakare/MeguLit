@@ -19,10 +19,10 @@
   return {x:left+item.x0*k,y:top+item.y0*k,width:(item.x1-item.x0)*k,height:(item.y1-item.y0)*k};
  }
  function install(w){
-  const d=w.document,b=w.__tomoyoChinese;if(!b||!d.body){if(d&&!install.waiting){install.waiting=true;d.addEventListener('DOMContentLoaded',()=>{install.waiting=false;install(w);},{once:true});}return;}
+  const d=w.document,b=w.__megulitChinese;if(!b||!d.body){if(d&&!install.waiting){install.waiting=true;d.addEventListener('DOMContentLoaded',()=>{install.waiting=false;install(w);},{once:true});}return;}
   if(b.choiceOverlay)return;
-  let layer=null,current=null,request=0,translations=[],key='';
-  const send=m=>{try{w.__tomoyoTranslateRequest(JSON.stringify(m));}catch{}};
+  let layer=null,current=null,request=0,translations=[],key='',layoutKey='';
+  const send=m=>{try{w.__megulitTranslateRequest(JSON.stringify(m));}catch{}};
   const translationOn=()=>b.isEnabled?.()!==false&&b.isTranslationVisible?.()!==false;
   {const st=d.getElementById('megulit-choice-style')||d.createElement('style');st.id='megulit-choice-style';st.textContent=
    /* 2026-11-13 (user: never cover the game's text) the layer only adds: no backing, no mask, the game's own option stays as
@@ -30,34 +30,113 @@
    '.megulit-choice-layer{position:fixed;inset:0;pointer-events:none;z-index:30;background:none}'+
    '.megulit-choice{position:fixed;pointer-events:none;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;background:none}'+
    '.megulit-choice-jp{position:relative;white-space:nowrap;line-height:1;color:transparent;text-shadow:none;background:none}'+
-   '.megulit-choice-jp rt{font-size:calc(.5em * var(--mg-choice-ruby-scale,1));font-family:var(--mg-choice-ruby-font,inherit);line-height:1;color:var(--tomoyo-gal-color,#fffaf2);text-shadow:var(--tomoyo-gal-shadow,0 0 2px #000,0 0 1px #000)}'+
+   '.megulit-choice-jp rt{font-size:calc(.5em * var(--mg-choice-ruby-scale,1));font-family:var(--mg-choice-ruby-font,inherit);line-height:1;color:var(--megulit-gal-color,#fffaf2);text-shadow:var(--megulit-gal-shadow,0 0 2px #000,0 0 1px #000)}'+
    /* 2026-11-28 the option's furigana and translation take the offsets from Alt+T 外观 → 选项; the Japanese copy is invisible, so moving it moves only its furigana */
    '.megulit-choice-jp{translate:var(--mg-choice-ruby-x,0px) var(--mg-choice-ruby-y,0px)}'+
-   '.megulit-choice-cn{position:absolute;top:calc(100% + .1em);left:50%;transform:translateX(-50%);white-space:nowrap;color:var(--mg-choice-cn-color,var(--tomoyo-translation-color,#ffe9a8));font-family:var(--mg-choice-cn-font,inherit);translate:var(--mg-choice-cn-x,0px) var(--mg-choice-cn-y,0px);text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;font-size:.8em;line-height:1.2;background:none}'+
+   '.megulit-choice-cn{position:absolute;top:calc(100% + .1em);left:50%;transform:translateX(-50%);white-space:nowrap;color:var(--mg-choice-cn-color,var(--megulit-translation-color,#ffe9a8));font-family:var(--mg-choice-cn-font,inherit);translate:var(--mg-choice-cn-x,0px) var(--mg-choice-cn-y,0px);text-shadow:0 0 3px #000,0 0 2px #000,0 0 1px #000;font-size:.8em;line-height:1.2;background:none}'+
    /* options stacked line on line (CLANNAD's text box) leave no room below: the translation follows the option's last glyph on its row */
    '.megulit-choice-side .megulit-choice-cn{top:50%;left:calc(100% + .4em);transform:translateY(-50%)}'+
+   /* 2026-12-05 (ピオフィオーレの晩鐘 -Ricordo-（晚钟物语 -Ricordo-）: a Chinese build read in Japanese) the game's caption is the translation,
+      so the Japanese option is drawn, with its furigana, beside the caption instead of invisibly over it */
+   '.megulit-choice-original .megulit-choice-jp{position:absolute;left:calc(100% + .5em);top:50%;transform:translateY(-50%);color:var(--megulit-gal-color,#fffaf2);text-shadow:var(--megulit-gal-shadow,0 0 2px #000,0 0 1px #000)}'+
+   '.megulit-choice-original .megulit-choice-cn{left:calc(100% + .5em);top:calc(50% + .8em);transform:none}'+
    '.megulit-choice-summary{position:fixed;display:grid;gap:.2em;pointer-events:none;color:white;text-shadow:0 0 3px black,1px 1px 2px black;font:clamp(14px,2.2vh,26px)/1.3 sans-serif}'+
    '.megulit-choice-summary .megulit-choice-cn{position:static;transform:none;white-space:normal;font:inherit}'+
    /* the game cleared its text box for the options: the line MeguLit drew there goes while they are up */
-   'body.megulit-choice-covers-line .sentence-window:not(.tome-island-page),body.megulit-choice-only .sentence-window:not(.tome-island-page){opacity:0!important;visibility:hidden!important}'+
-   'body:is(.megulit-choice-covers-line,.megulit-choice-only) .sentence-window:not(.tome-island-page),body:is(.megulit-choice-covers-line,.megulit-choice-only) .sentence-window:not(.tome-island-page) *{pointer-events:none!important}'+
+   'body.megulit-choice-covers-line .sentence-window:not(.megulit-island-page),body.megulit-choice-only .sentence-window:not(.megulit-island-page){opacity:0!important;visibility:hidden!important}'+
+   'body:is(.megulit-choice-covers-line,.megulit-choice-only) .sentence-window:not(.megulit-island-page),body:is(.megulit-choice-covers-line,.megulit-choice-only) .sentence-window:not(.megulit-island-page) *{pointer-events:none!important}'+
    /* the art-text scan reads the option rows as art text: its copies go while the options are up */
    'body.megulit-choices-up .megulit-art{visibility:hidden!important}';
    if(!st.isConnected)d.head.append(st);}
   /* the option settings of the current preferences, as variables on the layer; the font lists are the line's own (game-style.js) */
-  const gameStyle=w.TomoyoGameStyle,num=(v,f)=>Number.isFinite(Number(v))?Number(v):f,cnScale=p=>num(p.choiceCnScale,100)/100;
+  const gameStyle=w.MeguLitGameStyle,num=(v,f)=>Number.isFinite(Number(v))?Number(v):f,cnScale=p=>num(p.choiceCnScale,100)/100;
   function paintStyle(p){if(!layer)return;const s=layer.style,set=(k,v)=>{if(v)s.setProperty(k,v);else s.removeProperty(k);};
    set('--mg-choice-cn-color',/^#[0-9a-f]{6}$/i.test(p.choiceCnColor||'')?p.choiceCnColor:'');set('--mg-choice-cn-font',p.choiceCnFont&&gameStyle?.chineseFonts?.[p.choiceCnFont]||'');
    set('--mg-choice-cn-x',num(p.choiceCnX,0)+'px');set('--mg-choice-cn-y',num(p.choiceCnY,0)+'px');
    set('--mg-choice-ruby-scale',String(num(p.choiceRubyScale,100)/100));set('--mg-choice-ruby-font',p.choiceRubyFont&&(gameStyle?.japaneseFonts?.[p.choiceRubyFont]||(p.choiceRubyFont==='round'?'Meiryo,sans-serif':p.choiceRubyFont==='gothic'?'"MS Gothic",sans-serif':p.choiceRubyFont==='mincho'?'"MS Mincho",serif':''))||'');
    set('--mg-choice-ruby-x',num(p.choiceRubyX,0)+'px');set('--mg-choice-ruby-y',num(p.choiceRubyY,0)+'px');}
-  function clear(){d.body.classList.remove('megulit-choice-covers-line','megulit-choices-up');current=null;key='';translations=[];++request;layer?.remove();layer=null;w.__tomoyoHitRegionsRefresh?.();}
+  function clear(){d.body.classList.remove('megulit-choice-covers-line','megulit-choices-up');current=null;key='';layoutKey='';translations=[];++request;layer?.remove();layer=null;w.__megulitHitRegionsRefresh?.();}
   function translate(texts){if(translationOn())send({type:'choiceTranslations',request:++request,items:texts,options:b.options?.()||{}});}
+  function coverLine(boxes){
+   const win=d.querySelector('.sentence-window:not(.megulit-island-page)'),r=win?.getBoundingClientRect();
+   const overlap=r&&r.width>0&&boxes.some(q=>q.x<r.right&&q.x+q.width>r.left&&q.y<r.bottom&&q.y+q.height>r.top);
+   d.body.classList.toggle('megulit-choice-covers-line',!!overlap);
+  }
+  function placeButtons(info,dpr,p){
+   const boxes=current.items.map(({box})=>{
+    if(!box)return null;
+    const map=([x0,y0,x1,y1])=>mapBox({x0,y0,x1,y1},box.sw,box.sh,info,dpr);
+    const button=map(box.button),glyphs=box.glyphs.map(map);
+    const ink=glyphs.filter(g=>g.width>0&&g.height>0);
+    if(!ink.length)return null;
+    return {button,glyphs,size:map([0,0,0,box.size]).height,
+     left:Math.min(...ink.map(g=>g.x)),right:Math.max(...ink.map(g=>g.x+g.width)),
+     top:Math.min(...ink.map(g=>g.y)),bottom:Math.max(...ink.map(g=>g.y+g.height))};
+   });
+   const rubyScale=.45*num(p.choiceRubyScale,100)/100;
+   coverLine(boxes.filter(Boolean).map(box=>box.button));
+   current.items.forEach((item,i)=>{
+    let node=layer.children[i];
+    if(!node){
+     node=d.createElement('div');node.className='megulit-choice';
+     node.innerHTML='<div class="megulit-choice-jp"></div><div class="megulit-choice-cn"></div>';layer.append(node);
+    }
+    const box=boxes[i];
+    node.style.display=box?'block':'none';
+    if(!box)return;
+    const {size,left,right,top,bottom,button}=box;
+    Object.assign(node.style,{left:left+'px',top:top+'px',width:(right-left)+'px',height:(bottom-top)+'px'});
+    const jp=node.firstElementChild;
+    // Only the displayed caption has per-character coordinates in the game.
+    const rubyText=item.displayText&&item.displayText!==item.text?'':item.text;
+    if(jp.dataset.text!==rubyText){
+     jp.dataset.text=rubyText;jp.textContent=rubyText;
+     if(rubyText)Promise.resolve(b.rubyAnnotations?.(rubyText)).then(notes=>{
+      if(jp.dataset.text!==rubyText||!jp.isConnected)return;
+      for(const note of notes||[]){
+       const ruby=d.createElement('ruby'),rt=d.createElement('rt');
+       ruby.dataset.start=note.start;ruby.dataset.end=note.end;rt.textContent=note.reading;
+       ruby.append(rt);jp.append(ruby);
+      }
+      if(current)place();
+     }).catch(()=>{});
+    }
+    for(const ruby of jp.children){
+     const span=box.glyphs.slice(+ruby.dataset.start,+ruby.dataset.end).filter(g=>g.width>0);
+     if(!span.length)continue;
+     const first=span[0],row=span.filter(g=>g.y<first.y+first.height&&g.y+g.height>first.y);
+     const x=(Math.min(...row.map(g=>g.x))+Math.max(...row.map(g=>g.x+g.width)))/2;
+     Object.assign(ruby.style,{position:'absolute',display:'block',left:(x-left)+'px',top:(Math.min(...row.map(g=>g.y))-top)+'px',transform:'translate(-50%,-100%)'});
+     Object.assign(ruby.firstChild.style,{display:'block',fontSize:(size*rubyScale)+'px'});
+    }
+    const cn=node.lastElementChild,translation=translations[i];
+    cn.hidden=!translationOn()||!translation?.text;cn.textContent=translation?.text||'';
+    b.markTranslationSource?.(cn,translation);cn.title=translation?.provider||translation?.source||'';
+    const below=boxes.filter(o=>o&&o.top>top&&o.button.x<button.x+button.width&&o.button.x+o.button.width>button.x);
+    const limit=Math.min(...below.map(o=>Math.min(o.button.y,o.top-o.size*rubyScale)));
+    const desired=size*.7*cnScale(p),offset=num(p.choiceCnY,0);
+    const firstY=bottom+2;
+    let y=Math.max(firstY,firstY+offset),font=desired;
+    if(y+font>limit){
+     font=Math.min(desired,Math.max(size*.55,limit-y));
+     if(y+font>limit)y=Math.max(firstY,Math.min(button.y+button.height,limit)-font);
+    }
+    Object.assign(cn.style,{fontSize:font+'px',lineHeight:'1',top:(y-top)+'px',translate:'var(--mg-choice-cn-x,0px) 0px'});
+   });
+   while(layer.children.length>current.items.length)layer.lastElementChild.remove();
+   w.__megulitHitRegionsRefresh?.();
+  }
   function place(){
    if(!current){clear();return;}
    d.body.classList.add('megulit-choices-up');
    if(!layer||!layer.isConnected){layer=d.createElement('div');layer.className='megulit-choice-layer';d.body.append(layer);}
    const info=b.galLayoutInfo?.(),dpr=w.devicePixelRatio||1,p=b.galPreferences?.()||{},nodes=[...layer.children];paintStyle(p);
+   if(!!current.buttonGeometry!==layer.classList.contains('megulit-choice-buttons')){
+    layer.replaceChildren();nodes.length=0;layer.classList.toggle('megulit-choice-buttons',!!current.buttonGeometry);
+   }
+   if(current.buttonGeometry){
+    placeButtons(info,dpr,p);return;
+   }
    if(current.geometryPending){
     d.body.classList.add('megulit-choice-covers-line');
     const summary=nodes[0]?.matches('.megulit-choice-summary')?nodes[0]:d.createElement('div');
@@ -73,30 +152,36 @@
      b.markTranslationSource?.(cn,row);
     });
     while(summary.children.length>current.items.length)summary.lastElementChild.remove();
-    w.__tomoyoHitRegionsRefresh?.();return;
+    w.__megulitHitRegionsRefresh?.();return;
    }
    if(nodes[0]?.matches('.megulit-choice-summary')){layer.replaceChildren();nodes.length=0;}
    /* one text size for every option, from the lowest row (OCR boxes differ by a few pixels; CLANNAD drew one option larger) */const low=Math.min(...current.items.map(it=>mapBox(it,current.sw,current.sh,info,dpr).height));
-   {const win=[...d.querySelectorAll('.sentence-window')].find(n=>!n.classList.contains('tome-island-page')),r=win?.getBoundingClientRect(),hit=!!r&&r.width>0&&current.items.some(it=>{const q=mapBox(it,current.sw,current.sh,info,dpr);return q.x<r.right&&q.x+q.width>r.left&&q.y<r.bottom&&q.y+q.height>r.top;});d.body.classList.toggle('megulit-choice-covers-line',hit);}
+   coverLine(current.items.map(it=>mapBox(it,current.sw,current.sh,info,dpr)));
    current.items.forEach((item,i)=>{
     let node=nodes[i];if(!node){node=d.createElement('div');node.className='megulit-choice';node.innerHTML='<div class="megulit-choice-jp"></div><div class="megulit-choice-cn"></div>';layer.append(node);}
     const box=mapBox(item,current.sw,current.sh,info,dpr),size=Math.max(10,low*.86);
     node.style.cssText='left:'+box.x+'px;top:'+box.y+'px;width:'+box.width+'px;height:'+box.height+'px;font-size:'+size+'px;font-family:'+(p.japaneseFont?'"'+String(p.japaneseFont).replace(/"/g,'')+'",':'')+'sans-serif';
     const next=current.items.slice(i+1).find(o=>o.y0>item.y0),gap=next?mapBox(next,current.sw,current.sh,info,dpr).y-(box.y+box.height):Infinity;/* an option OCR could not box may sit right under: then the translation stays on the row */node.classList.toggle('megulit-choice-side',gap<size*.8*1.25*.5||current.unboxed>0&&!next);const prev=current.items.slice(0,i).reverse().find(o=>o.y0<item.y0),before=prev?box.y-(mapBox(prev,current.sw,current.sh,info,dpr).y+mapBox(prev,current.sw,current.sh,info,dpr).height):Infinity;node.classList.toggle('megulit-choice-tight',Math.min(gap,before)<size*.3);
+    const original=!!item.displayText&&item.displayText!==item.text;node.classList.toggle('megulit-choice-original',original);
     const jp=node.querySelector('.megulit-choice-jp');if(jp.dataset.text!==item.text){jp.dataset.text=item.text;jp.textContent=item.text;
      const ask=item.text;Promise.resolve(b.rubyAnnotations?.(ask)).then(notes=>{if(jp.dataset.text===ask&&Array.isArray(notes)){jp.innerHTML=rubyHtml(ask,notes);if(current)place();}}).catch(()=>{});}
-    /* 2026-11-13 the drawn text never runs past the game's own row (ファタ: 35 px text over a 168 px row spilled out) */const fit=()=>{/* measured with the furigana at its default size and font: a furigana set larger in 选项 must not shrink the copy off the game glyphs */const st=layer.style,keep=['--mg-choice-ruby-scale','--mg-choice-ruby-font'].map(k=>[k,st.getPropertyValue(k)]);for(const [k] of keep)st.removeProperty(k);const wide=jp.scrollWidth;for(const [k,v] of keep)if(v)st.setProperty(k,v);if(wide>0&&Math.abs(wide-box.width)>box.width*.04)node.style.fontSize=Math.max(10,Math.min(size*1.4,size*box.width/wide))+'px';};/* the invisible copy spans the game's row, so the ruby lands on the game's glyphs */fit();
-    const cn=node.querySelector('.megulit-choice-cn'),row=translations[i];cn.style.fontSize=Math.max(9,Math.max(12,size*.8)*cnScale(p))+'px';cn.textContent=row?.text||'';b.markTranslationSource?.(cn,row);cn.title=row?.provider||row?.source||'';cn.hidden=!translationOn()||!row?.text;
+    /* 2026-11-13 the drawn text never runs past the game's own row (ファタ: 35 px text over a 168 px row spilled out) */const fit=()=>{/* measured with the furigana at its default size and font: a furigana set larger in 选项 must not shrink the copy off the game glyphs */const st=layer.style,keep=['--mg-choice-ruby-scale','--mg-choice-ruby-font'].map(k=>[k,st.getPropertyValue(k)]);for(const [k] of keep)st.removeProperty(k);const wide=jp.scrollWidth;for(const [k,v] of keep)if(v)st.setProperty(k,v);if(wide>0&&Math.abs(wide-box.width)>box.width*.04)node.style.fontSize=Math.max(10,Math.min(size*1.4,size*box.width/wide))+'px';};/* the invisible copy spans the game's row, so the ruby lands on the game's glyphs */if(original)node.style.fontSize=size+'px';else fit();
+    const cn=node.querySelector('.megulit-choice-cn'),row=translations[i];cn.style.fontSize=Math.max(9,Math.max(12,size*.8)*cnScale(p))+'px';cn.textContent=row?.text||'';b.markTranslationSource?.(cn,row);cn.title=row?.provider||row?.source||'';cn.hidden=!translationOn()||!row?.text||original&&row.text.trim()===item.displayText.trim();
     /* a translation on the row must stay inside the game picture: smaller text first, then under the option */if(!cn.hidden&&node.classList.contains('megulit-choice-side')){const game=mapBox({x0:0,y0:0,x1:current.sw,y1:current.sh},current.sw,current.sh,info,dpr),right=game.x+game.width-4;let fs=parseFloat(cn.style.fontSize)||12;while(cn.getBoundingClientRect().right>right&&fs>11){fs-=1;cn.style.fontSize=fs+'px';}if(cn.getBoundingClientRect().right>right)node.classList.remove('megulit-choice-side');}
    });
    for(const extra of nodes.slice(current.items.length))extra.remove();
-   w.__tomoyoHitRegionsRefresh?.();
+   w.__megulitHitRegionsRefresh?.();
   }
-  function accept(value){
+  function accept(value,refresh=false){
    const geometryPending=value?.geometryPending===true;
-   if(!Array.isArray(value?.items)||(!geometryPending&&!(value.sw>0&&value.sh>0))){clear();return;}
-   const items=value.items.filter(i=>typeof i?.text==='string'&&i.text&&(geometryPending||i.x1>i.x0&&i.y1>i.y0)).slice(0,12);if(!items.length){clear();return;}
-   const nextKey=JSON.stringify([translationOn(),b.translationTarget?.(),...items.map(i=>i.text)]);current={items,geometryPending,sw:value.sw,sh:value.sh,unboxed:Number(value.unboxed)||0};
+   const buttonGeometry=value?.buttonGeometry===true;
+   if(!Array.isArray(value?.items)||(!geometryPending&&!buttonGeometry&&!(value.sw>0&&value.sh>0))){clear();return;}
+   const items=value.items.filter(i=>typeof i?.text==='string'&&i.text&&(buttonGeometry||geometryPending||i.x1>i.x0&&i.y1>i.y0)).slice(0,12);if(!items.length){clear();return;}
+   const nextKey=JSON.stringify([translationOn(),b.translationTarget?.(),...items.map(i=>i.text)]);
+   const next={items,geometryPending,buttonGeometry,sw:value.sw,sh:value.sh,unboxed:Number(value.unboxed)||0};
+   const geometry=JSON.stringify(next);
+   if(!refresh&&nextKey===key&&geometry===layoutKey)return;
+   layoutKey=geometry;current=next;
    if(nextKey!==key){key=nextKey;translations=[];translate(items.map(i=>i.text));}
    place();
   }
@@ -113,20 +198,20 @@
      the game's own ruby in the line and the hide check state, to reader-host.log. */
   let lineTimer=0,lastLine='',checkState='';
   function lineDiagnostic(text){
-   const win=[...d.querySelectorAll('.sentence-window')].find(n=>!n.classList.contains('tome-island-page')),jp=win?.querySelector('.sentence-text');if(!jp)return;
+   const win=[...d.querySelectorAll('.sentence-window')].find(n=>!n.classList.contains('megulit-island-page')),jp=win?.querySelector('.sentence-text');if(!jp)return;
    const cs=getComputedStyle(jp),first=jp.querySelector('.char-token')?.getBoundingClientRect(),box=jp.getBoundingClientRect(),root=getComputedStyle(d.documentElement),info=b.galLayoutInfo?.()||{},dpr=w.devicePixelRatio||1,p=b.galPreferences?.()||{};
    const gameRuby=b.gameRuby&&typeof b.gameRuby==='object'?Object.keys(b.gameRuby).filter(k=>text.includes(k)):[];
-   const cn=win.querySelector('.tomoyo-cn-output'),cr=cn?.getBoundingClientRect();
-   send({type:'layoutDiagnostic',chars:[...text].length,furigana:jp.classList.contains('tomoyo-furigana'),rubyNodes:jp.querySelectorAll('[data-tomoyo-reading]').length,gameRuby:gameRuby.join(',').slice(0,200),
-    ...(cr?.width?{translationSizeSetting:p.translationSize,translationBasePx:parseFloat(root.getPropertyValue('--tomoyo-gal-cn-size')),
+   const cn=win.querySelector('.megulit-cn-output'),cr=cn?.getBoundingClientRect();
+   send({type:'layoutDiagnostic',chars:[...text].length,furigana:jp.classList.contains('megulit-furigana'),rubyNodes:jp.querySelectorAll('[data-megulit-reading]').length,gameRuby:gameRuby.join(',').slice(0,200),
+    ...(cr?.width?{translationSizeSetting:p.translationSize,translationBasePx:parseFloat(root.getPropertyValue('--megulit-gal-cn-size')),
      translationFontPx:parseFloat(getComputedStyle(cn).fontSize),translationWidthPx:Math.round(cr.width),translationBottomPx:Math.round(cr.bottom),translationState:cn.dataset.state}:{}),
     lineHeight:parseFloat(cs.lineHeight)||0,paddingTop:parseFloat(cs.paddingTop)||0,marginBottom:parseFloat(cs.marginBottom)||0,fontSize:parseFloat(cs.fontSize)||0,
     textTop:Math.round(box.top*10)/10,firstGlyphTop:first?Math.round(first.top*10)/10:-1,firstGlyphHeight:first?Math.round(first.height*10)/10:-1,
     textWidth:Math.round(box.width),settingWidth:p.width,firstGlyphLeft:first?Math.round(first.left):-1,
     engineRowBreaks:jp.querySelectorAll('br.megulit-row-br').length,estimatedPlacement:b.textPlaceStatus?.().line?.approx===true,
-    readerY:parseFloat(root.getPropertyValue('--tomoyo-reader-y'))||0,readerYGame:Number.isFinite(info.readerY)?info.readerY/dpr:-1,clientY:Number.isFinite(info.clientY)?info.clientY/dpr:-1,
-    rubyLift:parseFloat(jp.querySelector('[data-tomoyo-reading]')?.style.getPropertyValue('--megulit-ruby-lift'))||0,settingY:Number(p.y)||0,settingLineHeight:Number(p.lineHeight)||0,
-    hideCheck:checkState,readMarked:d.body.classList.contains('tome-line-read'),text:text.slice(0,60)});
+    readerY:parseFloat(root.getPropertyValue('--megulit-reader-y'))||0,readerYGame:Number.isFinite(info.readerY)?info.readerY/dpr:-1,clientY:Number.isFinite(info.clientY)?info.clientY/dpr:-1,
+    rubyLift:parseFloat(jp.querySelector('[data-megulit-reading]')?.style.getPropertyValue('--megulit-ruby-lift'))||0,settingY:Number(p.y)||0,settingLineHeight:Number(p.lineHeight)||0,
+    hideCheck:checkState,readMarked:d.body.classList.contains('megulit-line-read'),text:text.slice(0,60)});
   }
   const statusBefore=b.galStatus;
   b.galStatus=m=>{statusBefore?.(m);if(!m||typeof m!=='object')return;if(typeof m.hookCheckState==='string')checkState=m.hookCheckState;
@@ -134,7 +219,7 @@
   w.addEventListener('resize',()=>{if(current)place();});
   /* a changed option setting (Alt+T 外观 → 选项, a work's saved settings) repaints the options that are up */
   for(const name of ['applyGalPreferences','restoreGalSettings','previewGalPosition']){const before=b[name];if(typeof before!=='function')continue;b[name]=function(...args){const out=before.apply(this,args);if(current)place();return out;};}
-  b.choiceOverlay={accept,clear,refresh:()=>{if(current)accept(current);},active:()=>!!current};
+  b.choiceOverlay={accept,clear,rubyHtml,refresh:()=>{if(current)accept(current,true);},active:()=>!!current};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={rubyHtml,mapBox,install};
  if(root&&root.document)install(root);

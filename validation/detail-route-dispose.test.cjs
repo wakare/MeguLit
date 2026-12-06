@@ -15,8 +15,8 @@ function routeFixture(){
  const main={dataset:{},classList,children:[],querySelector:()=>null,closest:()=>({classList})};
  Object.defineProperty(main,'innerHTML',{set(value){events.push('paint:'+value);}});
  const noop=()=>{},context={console:{error(...args){throw Error('Unexpected render error: '+String(args.at(-1)));}},document:{querySelector:()=>main,documentElement:{dataset:{},classList}},
-  watchStage:noop,stopHistoryTranslations:noop,pageToken:0,stageFor:()=>'',applyVeil:noop,syncStage:noop,model:{preferences:{},games:[{id:'A'},{id:'B'}]},
-  matchMedia:()=>({matches:true}),stopShelf:noop,paintGlow:noop,stopGlow:noop,stopSimpleGrid:noop,stopField:noop,home:()=>events.push('paint:home'),
+  watchStage:noop,placeReaderNotice:noop,stopHistoryView:noop,pageToken:0,stageFor:()=>'',applyVeil:noop,syncStage:noop,model:{preferences:{},games:[{id:'A'},{id:'B'}]},
+  matchMedia:()=>({matches:true}),guideVisit:noop,stopShelf:noop,paintGlow:noop,stopGlow:noop,stopSimpleGrid:noop,stopField:noop,home:()=>events.push('paint:home'),
   loading:()=> 'loading',api:noop,invoke:noop,locale:'zh',text:{},esc:String,icon:noop,cover:noop,duration:noop,datetime:noop,relativeTime:noop,number:noop,definitions:noop,
   route:'home',selectedGameId:'',gameTab:'',gameOrigin:'library',navigate:noop,startGame:noop,editGame:noop,removeGame:noop,japaneseRestore:noop,toast:noop,
   enhanceSelects:noop,dockPageTools:noop,moveTabInk:noop,alignSubtabs:noop,subtab:'',tabsGroup:null,pageEnter:noop,requestAnimationFrame:noop,setupMarquees:noop,
@@ -43,33 +43,64 @@ test('actual game-detail return cleans first-player and active collection mount'
  const events=[],node=()=>({}),nodes=new Map(),main={querySelector(selector){if(['.detail-cover.tv-holo','.detail-title>h1','[data-jp-restore]','[data-warn-restore]'].includes(selector))return null;if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]};
  let styleLoads=0;const noop=()=>{},context={ensureStoryStyles:()=>{styleLoads++;return Promise.resolve();},loadGsap:()=>Promise.resolve(),embedStatus:()=>({kind:'safe',label:''}),attachEmbedPopover:noop,mountFirstPlayer:()=>({dispose:()=>events.push('firstPlayer.dispose')}),mountDetailDeveloper:()=>({}),mountCnGuide:noop,
   zeroLatencyLabel:()=>'',zeroActivityLabel:()=>'',originalLabel:()=>'',localeToggleHTML:()=>'',bindLocaleToggle:noop,durHTML:()=>'',launchReason:()=>'',receptionMessages:{zh:{}},requestAnimationFrame:noop,matchMedia:()=>({matches:true}),
-  mountWords:()=>()=>events.push('words.unmount'),window:{addEventListener:noop,removeEventListener:()=>events.push('focus.remove')},document:{},Promise};
+  mountWords:()=>()=>events.push('words.unmount'),window:{addEventListener:noop,removeEventListener:event=>events.push(event+'.remove')},document:{},Promise};
+ /* the page calls workTags (web/library-filters.js) for the genre tags: the real one, like the page imports it. A target tree from before the library filters has no such module and never calls it */
+ const filters=path.join(root,'web/library-filters.js');if(fs.existsSync(filters))context.workTags=(await import(require('node:url').pathToFileURL(filters).href)).workTags;
  vm.createContext(context);
  // Preserve the actual function and its lexical labels; only module import/export syntax is removed
  vm.runInContext(detail.replace(/^import .*;\r?\n/gm,'').replace('export async function renderGamePage','async function renderGamePage')+'\nglobalThis.renderActual=renderGamePage;',context,{timeout:1000});
  const game={title:'Synthetic detail',available:true},data={game,info:{},counts:{sessions:0},words:[],sentences:[],sessions:[]};
  const cleanup=await context.renderActual({main,id:'fixture',tab:'words',locale:'zh',text:{},esc:String,icon:noop,cover:()=>'',number:String,relativeTime:()=>'',isCurrent:()=>true,
   api:action=>action==='game_detail'?Promise.resolve(data):new Promise(()=>{}),onBack:noop,onEdit:noop,onLaunch:noop,toast:noop});
- assert.equal(styleLoads,1);assert.equal(typeof cleanup,'function');assert.deepEqual(events,[]);cleanup();assert.deepEqual(events,['focus.remove','firstPlayer.dispose','words.unmount']);
+ assert.equal(styleLoads,1);assert.equal(typeof cleanup,'function');assert.deepEqual(events,[]);cleanup();assert.deepEqual(events,['focus.remove','megulit:hook-permission.remove','firstPlayer.dispose','words.unmount']);
 });
 
-test('background route refresh preserves an open novel reader but navigation disposes it',async()=>{
+test('route refresh and navigation preserve an open novel reader until it exits',async()=>{
  const events=[];
+ let readerOpen=true,pagedPosition=12;
  const main={dataset:{},classList:{toggle(){},remove(){}},querySelector:()=>null,closest:()=>null};
  const noop=()=>{};
- const context={route:'novel',watchStage:()=>events.push('render'),document:{
-  querySelector:selector=>selector==='#main' || selector==='#main.nv-reading' ? main : null,
+ const cleanup=()=>events.push('dispose');
+ cleanup.suspendReader=()=>{
+  if(!readerOpen)return false;
+  events.push('suspend');
+  readerOpen=false;
+  return true;
+ };
+ cleanup.resumeReader=target=>{
+  assert.equal(target,main);
+  events.push('resume:'+pagedPosition);
+  readerOpen=true;
+  return true;
+ };
+ const context={route:'novel',watchStage:()=>events.push('render'),placeReaderNotice:noop,document:{
+  querySelector:selector=>selector==='#main'||selector==='#main.nv-reading'&&readerOpen ? main : null,
   documentElement:{dataset:{},classList:{contains:()=>false}}
- },window:{},stopHistoryTranslations:noop,pageToken:0,stageFor:()=>'',applyVeil:noop,syncStage:noop,
-  model:{preferences:{}},stopShelf:noop,stopGlow:noop,stopSimpleGrid:noop,stopField:noop,
-  mountNovel:async()=>{events.push('mount');return ()=>events.push('dispose');},
+ },window:{},stopHistoryView:noop,pageToken:0,stageFor:()=>'',applyVeil:noop,syncStage:noop,
+  model:{preferences:{}},guideVisit:noop,stopShelf:noop,stopGlow:noop,stopSimpleGrid:noop,stopField:noop,
+  home:()=>events.push('home'),mountNovel:async()=>{events.push('mount');return cleanup;},
   api:noop,invoke:noop,locale:'zh',text:{},esc:String,toast:noop,navigate:noop,
   enhanceSelects:noop,dockPageTools:noop,moveTabInk:noop,alignSubtabs:noop,subtab:'',tabsGroup:null,pageEnter:noop,requestAnimationFrame:noop};
- context.events=events;
+ context.cleanup=cleanup;
  vm.createContext(context);
- vm.runInContext(routeSource+"\nstopDetailPage=()=>events.push('dispose');globalThis.render=renderRoute;",context);
+ vm.runInContext(routeSource+"\nstopDetailPage=cleanup;globalThis.render=renderRoute;",context);
+
  await context.render();
  assert.deepEqual(events,[]);
- await context.render({navigation:true});
- assert.deepEqual(events,['render','dispose','mount']);
+ context.route='home';
+ await context.render();
+ context.route='novel';
+ await context.render();
+ assert.deepEqual(events,['render','suspend','home','render','resume:12']);
+ pagedPosition=21;
+ context.route='home';
+ await context.render();
+ context.route='novel';
+ await context.render();
+ assert.deepEqual(events.slice(5),['render','suspend','home','render','resume:21']);
+
+ readerOpen=false;
+ context.route='home';
+ await context.render();
+ assert.deepEqual(events.slice(10),['render','dispose','home']);
 });

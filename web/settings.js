@@ -1,6 +1,7 @@
 import {mountSettingsAutosave,leaveSettings,flushSettings} from './settings-autosave.js';
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {mountPathPickers} from './path-picker.js';
+import {mountRemoteSettings,remoteSettingsTitle} from './remote-games.js';
 import {renderBackup} from './backup-ui.js';
 import {mountSettingsReset} from './settings-reset.js';
 import {renderAccount,accountLabel} from './account-ui.js';
@@ -10,9 +11,10 @@ import {openProfilePanel} from './profile-panel.js';
 import {enhanceSelects} from './select-control.js';
 import {configureSpeech} from './speech-settings.js';
 import {mountRuntimePacks} from './runtime-packs.js';
+import {mountAdaptComponents} from './adapt-component-settings.js';
 import {discoverMessages, mountNovelSourceSettings} from './novel-discover.js';
 let stopPacks=()=>{};
-const categoryStateKey='tome-settings-open-categories';
+const categoryStateKey='megulit-settings-open-categories';
 let savedCategories=null;
 try{const value=JSON.parse(localStorage.getItem(categoryStateKey));if(Array.isArray(value))savedCategories=value.filter(id=>typeof id==='string');}catch{}
 const openCategories=new Set(savedCategories||[]);
@@ -44,13 +46,14 @@ export async function renderSettings({main,api,invoke,text,locale,esc,toast,head
  if(!main.querySelector('.settings-layout'))main.innerHTML=heading(text.settings)+'<div class="loading-screen"><span class="spinner"></span></div>';
  const cacheKey=profile||'';const data=main.__settingsData?.key===cacheKey?main.__settingsData.data:await api('settings_get',{profile});main.__settingsData={key:cacheKey,
   data};if(!isCurrent()||renderId!==settingsRender)return;
+ if(data.macHost)labels.keyHint=({zh:'密钥由 macOS 钥匙串保护，留空保留已有密钥',en:'Keys are protected by macOS Keychain. Leave this field empty to keep an existing key',ja:'キーは macOS キーチェーンで保護されます。空欄の場合は既存のキーを保持します'})[locale];
  /* E404 个人主页 is a panel now: an old link or a search hit opens it over 联网服务 */
  if(section==='personal'){openProfilePanel({api,locale,esc,toast,onClose:onProfileClose,openSettings:next=>{setSection(next);renderSettings({main,api,invoke,text,locale,esc,toast,heading,
   basicSettings,isCurrent,onSaved,onProfileClose,section:next,setSection,profile,setProfile}).catch(()=>toast(text.serviceFailed));}}).catch(()=>toast(text.serviceFailed));section='online';
   setSection(section);}
- if(section&&!data.groups.some(group=>group.id===section)&&!['data','account','novel-sources','hotkeys'].includes(section))section='general';
+ if(section&&!data.groups.some(group=>group.id===section)&&!['data','account','novel-sources','remote-connections','hotkeys'].includes(section))section='general';
  const sectionName=id=>id==='hotkeys'?{zh:'热键',en:'Hotkeys',ja:'ホットキー'}[locale]:id==='general'?labels.general:id==='personal'?profileLabel[locale]||profileLabel.zh:id==='account'?accountLabel[locale]||accountLabel.zh:id==='data'?{
-  zh:'数据与备份',en:'Data and backup',ja:'データ・バックアップ'}[locale]:id==='novel-sources'?discoverMessages(locale).settings:data.groups.find(g=>g.id===id)?.label[locale];
+  zh:'数据与备份',en:'Data and backup',ja:'データ・バックアップ'}[locale]:id==='remote-connections'?remoteSettingsTitle(locale):id==='novel-sources'?discoverMessages(locale).settings:data.groups.find(g=>g.id===id)?.label[locale];
  if(savedCategories===null){for(const category of navigation)if(category.ids.includes(section))openCategories.add(category.ids[0]);}
  const navScroll=main.querySelector('.settings-nav')?.scrollTop??main.__settingsNavScroll??0;main.__settingsNavScroll=navScroll;
  {const shell=heading(text.settings)+`<div class="settings-layout"><nav class="settings-nav" aria-label="${text.settings}">${navigation.map(category=>`<details class="settings-category" data-category="${category.ids[0]}" ${openCategories.has(category.ids[0])?'open':''}><summary>${category.label[locale]}</summary><div class="settings-category-items">${category.ids.map(id=>`<button data-section="${id}" class="${section===id?'active':''}" ${section===id?'aria-current="page"':''}>${esc(sectionName(id))}</button>`).join('')}</div></details>`).join('')}</nav><div class="settings-content"></div></div>`;
@@ -93,22 +96,25 @@ export async function renderSettings({main,api,invoke,text,locale,esc,toast,head
  /* E378 账号 page (web/account-ui.js) */
  if(section==='account'){const body=document.createElement('div');content.append(body);renderAccount({target:body,api,locale,esc,toast}).catch(()=>toast(text.serviceFailed));
   return;}
- if(section==='novel-sources'){const body=document.createElement('div');content.append(body);await mountNovelSourceSettings(body,{api,locale,esc,toast});return;}
+ if(section==='novel-sources'){const body=document.createElement('div');content.append(body);await mountNovelSourceSettings(body,{api,invoke,locale,esc,toast});return;}
+ if(section==='remote-connections'){await mountRemoteSettings(content,{api,locale});return;}
  const group=data.groups.find(g=>g.id===section),fields=visibleFields(section,data.fields),values=data.values[section];
  const scoped=['text','embedding','position'].includes(section);
  const pages=fieldPages(section,fields);let activePage=selectedPages.get(section)||pages[0].id;if(!pages.some(p=>p.id===activePage))activePage=pages[0].id;
  const input=field=>{
-  const value=values[field.key],name=esc(field.key);
+  const automatic=field.key==='lineHeight'&&values[field.key]===null;
+  const value=automatic?(data.readerLayout?.[values.furigana?'defaultRubyLineOffset':'defaultLineOffset']??0):values[field.key],name=esc(field.key);
   if(field.type==='boolean')return `<input class="switch" name="${name}" type="checkbox" ${value?'checked':''}>`;
   if(field.type==='select')return `<select name="${name}">${field.options.filter(option=>!option.hidden||option.value===value).map(option=>`<option value="${esc(option.value)}" ${option.value===value?'selected':''}>${esc(option.label[locale])}</option>`).join('')}${value&&!field.options.some(o=>o.value===value)?`<option value="${esc(value)}" selected>${esc(value)}</option>`:''}</select>`;
   if(field.type==='multiline')return `<textarea name="${name}" rows="4">${esc(value)}</textarea>`;
   if(field.type==='color')return `<input type="color" name="${name}" data-empty="${value===''?'true':'false'}" value="${esc(/^#[0-9a-f]{6}$/i.test(value)?value:'#ffffff')}">`;
-  if(field.type==='number'&&Number.isFinite(field.max)&&field.max-field.min<=10000)return `<span class="setting-slider"><input type="range" name="${name}" min="${field.min}" max="${field.max}" step="${field.step??1}" value="${esc(value)}" aria-label="${esc(field.label[locale])}"><input type="number" data-slider-number="${name}" min="${field.min}" max="${field.max}" step="${field.step??1}" value="${esc(value)}" aria-label="${esc(field.label[locale])}"></span>`;
+  if(field.type==='number'&&Number.isFinite(field.max)&&field.max-field.min<=10000)return `<span class="setting-slider"><input type="range" name="${name}" ${automatic?'data-auto-number':''} min="${field.min}" max="${field.max}" step="${field.step??1}" value="${esc(value)}" aria-label="${esc(field.label[locale])}"><input type="number" data-slider-number="${name}" min="${field.min}" max="${field.max}" step="${field.step??1}" value="${esc(value)}" aria-label="${esc(field.label[locale])}"></span>`;
   return `<input name="${name}" type="${field.type==='number'?'number':'text'}" value="${esc(value)}" ${field.type==='number'?`min="${field.min??''}" max="${field.max??''}" step="${field.step??1}"`:''} ${field.readOnly?'readonly':''} autocomplete="off">`;
  };
  content.insertAdjacentHTML('beforeend',`${scoped?`<section class="profile-selector"><span>${labels.profile}</span><select id="settings-profile"><option value="">${labels.global}</option>${data.profiles.map(p=>`<option value="${p.id}" ${p.id===profile?'selected':''}>${esc(p.name)}</option>`).join('')}</select></section>`:''}<form id="advanced-settings-form"><h2 class="settings-section-title">${esc(group.label[locale])}</h2>${pages.length>1?`<div class="settings-page-tabs" role="tablist">${pages.map(page=>`<button type="button" role="tab" aria-selected="${page.id===activePage}" aria-controls="settings-page-${page.id}" data-page="${page.id}">${esc(page.label[locale])}</button>`).join('')}</div>`:''}${pages.map(page=>`<section class="panel settings-page" id="settings-page-${page.id}" data-page-panel="${page.id}" ${page.id!==activePage?'hidden':''}>${page.fields.map(field=>`<label class="settings-row"><span class="setting-description"><span class="settings-label">${esc(pageLabel(field.label[locale],page.label?.[locale]))}</span>${fieldHelp(field.scope||section,field.key,locale)?`<small class="settings-help">${esc(fieldHelp(field.scope||section,field.key,locale))}</small>`:''}</span>${input(field)}</label>`).join('')}</section>`).join('')}</form>${section==='translation'?`<section class="panel key-panel"><h2 class="panel-title">${labels.apiKey}</h2><p class="settings-help">${labels.keyHint}</p><div class="input-group"><input id="translation-key" type="password" autocomplete="new-password" placeholder="${data.hasSavedKeys?'••••••••':''}" aria-label="${labels.apiKey}"><button class="secondary" id="save-translation-key">${labels.saveKey}</button></div></section>`:''}`);
- const form=content.querySelector('#advanced-settings-form');mountSettingsPreview({content,section,values,locale});
- mountPathPickers({form,fields,invoke,locale,toast});
+ const form=content.querySelector('#advanced-settings-form');mountSettingsPreview({content,section,values,locale,readerLayout:data.readerLayout});
+ if(section==='online')mountAdaptComponents({form,api,locale,toast,failed:text.serviceFailed});
+ mountPathPickers({form,fields,invoke,locale,toast,macHost:data.macHost});
  const showPage=()=>{form.querySelectorAll('[data-page-panel]').forEach(panel=>panel.hidden=panel.dataset.pagePanel!==activePage);form.querySelectorAll('[data-page]').forEach(button=>button.setAttribute('aria-selected',
   String(button.dataset.page===activePage)));};
  form.querySelectorAll('[data-page]').forEach(button=>button.onclick=()=>{activePage=button.dataset.page;selectedPages.set(section,activePage);search.value='';search.dispatchEvent(new Event('input'));
@@ -118,7 +124,7 @@ export async function renderSettings({main,api,invoke,text,locale,esc,toast,head
   if(!box.checked){setTimeout(()=>dispatchEvent(new Event('megulit-nsfw-changed')),900);return;}
   event.stopImmediatePropagation();box.checked=false;import('./nsfw.js').then(m=>m.confirmAdult({locale,esc})).then(ok=>{if(!ok)return;box.dataset.confirmed='1';box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));});},true);
  if(section==='background')form.addEventListener('input',()=>{const update={};for(const field of fields){const element=form.elements.namedItem(field.key);update[field.key]=field.type==='boolean'?element.checked:field.type==='number'?Number(element.value):element.value;
-  }dispatchEvent(new CustomEvent('tome-background-preview',{detail:update}));});
+  }dispatchEvent(new CustomEvent('megulit-background-preview',{detail:update}));});
  /* v1.1.6 (user): the slider stays stepless; its number shows a whole value, or one or two decimals on small ranges */
  const shown=range=>{const v=Number(range.value),span=Number(range.max)-Number(range.min);const d=span>=20?0:span>=2?1:2;return String(Number(v.toFixed(d)));};
  form.querySelectorAll('[data-slider-number]').forEach(number=>{const range=form.elements.namedItem(number.dataset.sliderNumber);range.addEventListener('input',
@@ -138,7 +144,7 @@ export async function renderSettings({main,api,invoke,text,locale,esc,toast,head
   api('preferences').then(preferences=>{if(enabled.isConnected){toggle.checked=!!preferences.homeBackground;toggle.disabled=false;}}).catch(()=>toast(text.serviceFailed));
   toggle.onchange=async()=>{toggle.disabled=true;try{await api('save_preferences',{values:{homeBackground:toggle.checked}});await onSaved({scope:'background-toggle'});
    }catch{toggle.checked=!toggle.checked;toast(text.serviceFailed);}finally{toggle.disabled=false;}};
-  controls.querySelector('[data-crop]').onclick=()=>dispatchEvent(new Event('tome-open-home-crop'));controls.querySelector('[data-choose]').onclick=()=>dispatchEvent(new Event('tome-pick-home-picture'));
+  controls.querySelector('[data-crop]').onclick=()=>dispatchEvent(new Event('megulit-open-home-crop'));controls.querySelector('[data-choose]').onclick=()=>dispatchEvent(new Event('megulit-pick-home-picture'));
  }
  if(section==='library'){
   mountHiddenGames({content,api,locale,esc,toast,onSaved,text});
@@ -167,7 +173,9 @@ export async function renderSettings({main,api,invoke,text,locale,esc,toast,head
  {const started={zh:'已开始下载，进度见本页下方「运行组件」',en:'Download started; progress is under Runtime components below',ja:'ダウンロードを開始しました。進行状況は下の「実行コンポーネント」に表示されます'}[locale]||'',
    ready={zh:'已经安装好了，不用再下载',en:'Already installed; nothing to download',ja:'インストール済みです。ダウンロードは不要です'}[locale]||'';
   /* 2026-11-13 the guide's download buttons read the real pack state: an installed pack shows ✓ 已就绪 and a click never re-downloads */
-  const installed={};if(['speech','dictionary'].includes(section)){try{for(const p of (await api('pack_status')).packs||[])installed[p.id]=!!p.installed;}catch{}}
+  const installed={};if(['speech','dictionary'].includes(section)){try{for(const p of (await api('pack_status')).packs||[])installed[p.id]=!!p.installed;}catch{}
+   /* 已就绪 for the voice pack only when the engine answers; files alone are not enough (2026-11-28) */
+   if(installed.voice)try{const speech=await api('speech_status');if(!speech.running)installed.voice=speech.error?'failed':'idle';}catch{installed.voice='idle';}}
   const pack=id=>async()=>{try{const now=(await api('pack_status')).packs?.find(p=>p.id===id);if(now?.installed){toast(ready);return;}await api('pack_download',{ids:[id]});toast(started);content.querySelector('.runtime-packs,[data-runtime-packs]')?.scrollIntoView({
   behavior:'smooth',block:'center'});}catch{toast(text.serviceFailed);}};
   mountGuide({content,section,locale,esc,api,toast,installed,actions:{voice:pack('voice'),reading:pack('reading'),ankiCheck:async()=>{try{const status=await api('anki_status');
@@ -221,7 +229,7 @@ function mountGlassSettings({body,data,locale,esc,api,toast,text,main,onSaved}){
    }},field.type==='boolean'?0:350);};
   // keep these events away from the General form, whose autosave and re-render would undo the switch
   for(const type of ['input','change'])row.addEventListener(type,event=>event.stopPropagation());
-  input.addEventListener(field.type==='boolean'?'change':'input',()=>{if(number)number.value=input.value;values[field.key]=read();dispatchEvent(new CustomEvent('tome-background-preview',
+  input.addEventListener(field.type==='boolean'?'change':'input',()=>{if(number)number.value=input.value;values[field.key]=read();dispatchEvent(new CustomEvent('megulit-background-preview',
    {detail:{[field.key]:read()}}));save();});
   number?.addEventListener('change',()=>{if(Number.isFinite(Number(number.value))){input.value=number.value;number.value=input.value;input.dispatchEvent(new Event('input'));
    }});}

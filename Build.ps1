@@ -65,18 +65,27 @@ $taskVsDev = Resolve-First (@($env:MEGULIT_VS, (Join-Path $taskTools 'vs2022\Com
 if (-not $taskVsDev) { throw 'VsDevCmd.bat not found: the MSVC C++ toolset is needed for the native DLLs (set MEGULIT_VS)' }
 $env:MEGULIT_VS = $taskVsDev; Remove-Item Env:MEGULIT_FONT_OUT -ErrorAction SilentlyContinue
 # stderr is merged inside the child: VsDevCmd's harmless "vswhere.exe is not recognized" must not stop the build under ErrorAction Stop.
+function Invoke-TaskPowerShell([string]$Script,[switch]$Isolated) {
+ $previous = $env:MEGULIT_BUILD_STEP_PATH
+ try {
+  $env:MEGULIT_BUILD_STEP_PATH = $Script
+  $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $arguments = @('-NonInteractive','-NoProfile','-ExecutionPolicy','Bypass','-Command','& $env:MEGULIT_BUILD_STEP_PATH 2>&1; exit $LASTEXITCODE')
+  if ($Isolated) { & $taskNode (Join-Path $taskRoot 'tools/run-isolated.cjs') $powerShell @arguments | Out-Host }
+  else { & $powerShell @arguments | Out-Host }
+  return $LASTEXITCODE
+ } finally { $env:MEGULIT_BUILD_STEP_PATH = $previous }
+}
 function Invoke-TaskCmd([string]$Script) {
- if ($Script -like '*.ps1') { & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' 2>&1; exit `$LASTEXITCODE" | Out-Host; return $LASTEXITCODE }
+ if ($Script -like '*.ps1') { return (Invoke-TaskPowerShell $Script) }
  & cmd /c ('""' + $Script + '" 2>&1"') | Out-Host; return $LASTEXITCODE }
 function Invoke-TaskSelfTest([string]$Script) {
- $body = "& '" + $Script.Replace("'","''") + "'; exit `$LASTEXITCODE"
- $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
- $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
- & $taskNode (Join-Path $taskRoot 'tools/run-isolated.cjs') $powerShell -NonInteractive -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded | Out-Host
- return $LASTEXITCODE
+ return (Invoke-TaskPowerShell $Script -Isolated)
 }
 foreach ($taskNb in (Get-Content -LiteralPath (Join-Path $taskRoot 'native/native-builds.json') -Raw | ConvertFrom-Json)) {
- if ($taskNb.requires -and -not (Test-Path -LiteralPath $taskNb.requires)) { Write-Warning "native $($taskNb.name): $($taskNb.requires) not on this machine, not rebuilt"; continue }
+ $taskRequiredSource = $taskNb.requires
+ if ($taskNb.name -eq 'megulithook' -and $env:MEGULIT_HOOK_TREE) { $taskRequiredSource = Join-Path $env:MEGULIT_HOOK_TREE 'src' }
+ if ($taskRequiredSource -and -not (Test-Path -LiteralPath $taskRequiredSource)) { Write-Warning "native $($taskNb.name): $taskRequiredSource not on this machine, not rebuilt"; continue }
  if ((Invoke-TaskCmd (Join-Path $taskRoot $taskNb.build)) -ne 0) { throw "Native build failed: $($taskNb.name) ($($taskNb.build))" }
  foreach ($taskSt in @($taskNb.selftests)) { if (-not $taskSt) { continue }
   if ($taskNb.selftestNeeds -eq 'python' -and -not (Get-Command python.exe -ErrorAction SilentlyContinue)) { Write-Warning "native $($taskNb.name): no python on PATH, $taskSt skipped"; continue }
@@ -98,7 +107,7 @@ foreach ($taskHelper in @(@('HookInjector32.exe','/platform:x86','HookInjector.c
 if ($LASTEXITCODE -ne 0) { throw 'Native helper build failed: ColdDesk.exe' }
 & $taskNode --check (Join-Path $taskRoot 'services\bridge.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'Service syntax check failed' }
-foreach ($taskScript in @('web/app.js','web/primary-buttons.js','web/library-grid-fit.js','web/tray-menu.js','web/launch-feedback.js','web/reader/game-ui.js','web/home-motion.js','web/library-refresh.js','web/series-library.js','web/series-i18n.js','web/game-reception.js','web/settings-autosave.js','web/path-picker.js','web/game-language.js','web/cn-version-guide.js','web/grid-motion.js','web/game-detail.js','web/adaptation-overview.js','web/diagnostics-ui.js','web/settings.js','web/settings-layout.js','web/settings-search.js','web/settings-help.js','web/select-control.js','web/translation-settings.js','web/speech-settings.js','web/voice-style.js','web/background-crop.js','web/backup-ui.js','web/settings-reset.js','web/anki-review.js','web/anki-fit.js','web/anki-card.js','web/reader/host-transport.js','web/reader/bootstrap.js','web/reader/learning-notice.js','web/reader/host-startup.js','web/reader/host-regions.js','web/reader/module-list.js','web/reader/mode.js','web/reader/word-status.js')) {
+foreach ($taskScript in @('web/app.js','web/primary-buttons.js','web/library-grid-fit.js','web/tray-menu.js','web/launch-feedback.js','web/reader/game-ui.js','web/reader/storage-names.js','web/home-motion.js','web/library-refresh.js','web/series-library.js','web/series-i18n.js','web/game-reception.js','web/settings-autosave.js','web/path-picker.js','web/game-language.js','web/cn-version-guide.js','web/grid-motion.js','web/game-detail.js','web/adaptation-overview.js','web/diagnostics-ui.js','web/settings.js','web/settings-layout.js','web/settings-search.js','web/settings-help.js','web/select-control.js','web/translation-settings.js','web/speech-settings.js','web/voice-style.js','web/background-crop.js','web/backup-ui.js','web/settings-reset.js','web/anki-review.js','web/anki-fit.js','web/anki-card.js','web/reader/host-transport.js','web/reader/bootstrap.js','web/reader/learning-notice.js','web/reader/host-startup.js','web/reader/host-regions.js','web/reader/module-list.js','web/reader/mode.js','web/reader/word-status.js')) {
  & $taskNode --check (Join-Path $taskRoot $taskScript)
  if ($LASTEXITCODE -ne 0) { throw "UI syntax check failed: $taskScript" }
 }
@@ -110,6 +119,9 @@ foreach ($taskScript in @(Get-ChildItem -LiteralPath (Join-Path $taskRoot 'web/r
 if (-not (Test-Path -LiteralPath $taskLld)) { throw 'Bundled Rust LLVM linker not found' }
 if (-not $taskMsvc -or -not $taskSdk) { throw 'Local Windows import libraries not found' }
 $env:LIB = (Join-Path $taskMsvc.FullName 'lib\x64')+';'+(Join-Path $taskSdk.FullName 'ucrt\x64')+';'+(Join-Path $taskSdk.FullName 'um\x64')
+& $taskCargo build $taskCargoNet --locked --release --manifest-path (Join-Path $taskRoot 'engine\Cargo.toml')
+if ($LASTEXITCODE -ne 0) { throw 'Script reader build failed' }
+Copy-Item -LiteralPath (Join-Path $taskRoot 'engine\target\release\megulit-engine.exe') -Destination (Join-Path $taskRoot 'native\megulit-engine.exe') -Force
 & $taskCargo rustc $taskCargoNet --locked --release --features custom-protocol --manifest-path (Join-Path $taskRoot 'desktop\Cargo.toml') -- -C "linker=$taskLld" -C linker-flavor=lld-link -L ("native="+(Join-Path $taskMsvc.FullName 'lib\x64')) -L ("native="+(Join-Path $taskSdk.FullName 'ucrt\x64')) -L ("native="+(Join-Path $taskSdk.FullName 'um\x64'))
 if ($LASTEXITCODE -ne 0) { throw 'Independent desktop build failed' }
 $taskBuilt = Join-Path $taskRoot 'desktop\target\release\megulit.exe'

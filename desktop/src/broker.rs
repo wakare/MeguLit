@@ -13,7 +13,12 @@ pub fn request(root:PathBuf,request:Value)->Reply{BROKER.get_or_init(||Broker{ro
 impl Broker {
  fn start(&self,slot:&mut Option<Process>)->Result<(),String>{
   if let Some(process)=slot {if process.child.try_wait().map_err(|_|"SERVICE_STATUS_FAILED")?.is_none(){return Ok(());}}
+  #[cfg(not(target_os = "macos"))]
   let mut command=Command::new(self.root.join("runtime/node.exe"));
+  #[cfg(target_os = "macos")]
+  let mut command=Command::new(self.root.join("runtime/node"));
+  #[cfg(target_os = "macos")]
+  command.env("MEGULIT_TEST_BUILD",std::env::var("MEGULIT_TEST_BUILD").ok().filter(|s|!s.trim().is_empty()).unwrap_or_else(||"macOS".into()));
   command.arg(self.root.join("services/server.cjs")).current_dir(&self.root).env("MEGULIT_ROOT",&self.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
   #[cfg(windows)] command.creation_flags(0x08000000);
   crate::yui::mark("service-start");
@@ -29,6 +34,8 @@ impl Broker {
    for line in BufReader::new(output).lines(){let Ok(line)=line else{break};let Ok(value)=serde_json::from_str::<Value>(&line)else{continue};
     if let Some(event)=value["event"].as_str(){
      if let Some(app)=APP.get(){
+      #[cfg(target_os = "macos")]
+      if event=="macos-reader-source"{crate::macos_reader::deliver_source(app,&value["data"]);continue;}
       if event=="home-toggle"{let ui=app.clone();let _=app.run_on_main_thread(move||crate::toggle_home(&ui));continue;}
       #[cfg(windows)]
       if event=="reader-pointer-input"{crate::reader_pointer::dispatch(app,&value["data"]);continue;}

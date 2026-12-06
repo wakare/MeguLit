@@ -12,8 +12,9 @@ function loadTextPosition(layout,source=read('web/reader/modules/text-position.j
   documentElement:{style:{setProperty:(k,v)=>{vars[k]=v;},removeProperty:k=>{delete vars[k];}}},vars};
  const prefs={textColor:'#ffffff',autoGameStyle:true};
  const b={previewed:[],galPreferences:()=>prefs,galLayoutInfo:()=>layout,previewGalPosition:v=>b.previewed.push(v)};
- const ctx={window:{__tomoyoChinese:b,TomoyoGameStyle:gs,devicePixelRatio:1,__tomoyoTranslateRequest(){}},document:doc,getComputedStyle:()=>({getPropertyValue:()=>'',fontSize:'26px'}),Date,Math,Number,String,Map,JSON,Object};
- vm.runInNewContext(source,ctx);return {api:ctx.window.__tomeTextPosition,b};}
+ /* the v1.4.16 file (regression guard below) reads the names before the rename (#1484) */
+ const ctx={window:{__megulitChinese:b,MeguLitGameStyle:gs,devicePixelRatio:1,__megulitTranslateRequest(){},__tomoyoChinese:b,TomoyoGameStyle:gs,__tomoyoTranslateRequest(){}},/* @legacy-tomoyo */document:doc,getComputedStyle:()=>({getPropertyValue:()=>'',fontSize:'26px'}),Date,Math,Number,String,Map,JSON,Object};
+ vm.runInNewContext(source,ctx);return {api:ctx.window.__megulitTextPosition||ctx.window.__tomeTextPosition/* @legacy-tomoyo: the v1.4.16 file names it the old way */,b};}
 
 test('an ISLAND line follows its canvas position without a calibration map',()=>{
  const {api,b}=loadTextPosition({clientWidth:1280,clientHeight:720});
@@ -45,4 +46,15 @@ test('with a calibrated map the box lands exactly where v1.4.16 put it (regressi
  for(const src of [old,undefined]){const {api,b}=loadTextPosition({clientWidth:1536,clientHeight:864},src);api.setMap(map);
   for(const [i,y] of [[1,598],[2,4320+560],[3,630]])b.textPosition({type:'hookTextPos',engine:'cs2_screen_v2',line:i,token:100+i,x0:234,y0:y,x1:600,y1:y,size:26,count:14,color:'#b0e2ff'});out.push(JSON.stringify(b.previewed));}
  assert.equal(out[1],out[0]);
+});
+
+test('the active TMP box follows NVL to ADV in one session and supplies the calibration coordinate',()=>{
+ const {api,b}=loadTextPosition({clientWidth:1280,clientHeight:720});
+ b.textPlaceUsesDialogueArea=()=>!!api.dialogueArea();
+ for(const [x,y,w,h] of [[232,39,816,481],[110,494,1060,154]]){
+  b.textPosition({type:'hookTextPos',engine:'unity_tmp_adv_v1',line:1,x0:x,y0:y,x1:x+w,y1:y+h,size:26,sw:1280,sh:720});
+  assert.deepEqual(JSON.parse(JSON.stringify(api.dialogueArea())),{x,y,w,h,client:[1280,720],size:26});
+  assert.equal(api.state().source,true);
+ }
+ api.resetSession('next-game');assert.equal(api.dialogueArea(),null);
 });

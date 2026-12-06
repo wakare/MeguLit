@@ -10,7 +10,7 @@
      SCRIPT.SRC "Sv20" bytecode; a message is the 32-byte block whose dword at +24 is 17 00 01 00 followed by
                 {02|0f|10|11|12|13|14} 00 02 00: +4 text offset, +12 name offset (0x0FFFFFFF: no name); a choice is
                 the 16-byte block with 17 00 01 00 02 00 06 00 at +8: +4 text offset. Offsets point into TEXT.DAT.
-   Lines come in script order (name before its message), so a Chinese patch's SCRIPT.SRC + TEXT.DAT pair 1:1. */
+   Lines come in script order; the speaker is not a line but the parallel who array, so a Chinese patch's SCRIPT.SRC + TEXT.DAT pair 1:1. */
 const fs=require('node:fs'),path=require('node:path'),kit=require('./kit.cjs');
 /* E573 the PAC index is a kit table */
 const PAC={magic:'PAC ',count:{at:8,type:'u32le'},entries:0x804,fields:[{name:'name',type:'cstr',size:32},{name:'size',type:'u32le'},{name:'offset',type:'u32le'}]};
@@ -30,16 +30,21 @@ function scriptRefs(src){const out=[];if(src.toString('latin1',0,2)!=='Sv')retur
   else if(hi===6&&lo===2&&i>=8)out.push({kind:'choice',text:src.readUInt32LE(i-4),name:null});}
  return out;}
 const pickDecoder=kit.decoder;
+function scriptDecoder(refs,table){
+ const used=[];
+ for(const r of refs){if(r.name!=null&&table.has(r.name))used.push(table.get(r.name));if(table.has(r.text))used.push(table.get(r.text));}
+ return pickDecoder(used);
+}
 /* inline codes: <R漢字|よみ> style ruby is kept as its base, \n / %N are breaks, other %X / <...> codes drop */
 const clean=t=>t.replace(/<R([^|>]*)\|[^>]*>/g,'$1').replace(/\\n|%N/g,'\n').replace(/%[A-Za-z0-9]+/g,'').replace(/<[^>]*>/g,'').replace(/^[\s　]+|[\s　]+$/g,'');
 /* The pair (SCRIPT.SRC, TEXT.DAT) is one scene: scenes() hands parse() both, joined with a marker. */
 const JOIN=Buffer.from('\0MEGULIT-SOFTPAL\0');
 function parse(buf){const b=Buffer.isBuffer(buf)?buf:Buffer.from(buf),at=b.indexOf(JOIN);if(at<0)return {lines:[],anchors:[]};
  const src=b.subarray(0,at),table=textTable(b.subarray(at+JOIN.length));if(!table)return {lines:[],anchors:[]};
- const refs=scriptRefs(src),used=[];for(const r of refs){if(r.name!=null&&table.has(r.name))used.push(table.get(r.name));if(table.has(r.text))used.push(table.get(r.text));}
- const dec=pickDecoder(used),lines=[],anchors=[];
- for(const r of refs){if(!table.has(r.text))continue;if(r.name!=null&&table.has(r.name)){const n=clean(dec.decode(table.get(r.name)));if(n)lines.push(n);}const t=clean(dec.decode(table.get(r.text)));if(t)lines.push(t);}
- return {lines,anchors};}
+ const refs=scriptRefs(src),dec=scriptDecoder(refs,table),lines=[],anchors=[],who=[];
+ for(const r of refs){if(!table.has(r.text))continue;const n=r.name!=null&&table.has(r.name)?kit.cleanSpeaker(clean(dec.decode(table.get(r.name)))):'';const t=clean(dec.decode(table.get(r.text)));if(t){lines.push(t);who.push(n);}}
+ /* who: each line's speaker ('' = narration, choice), parallel to lines; the script index keeps it (services/original-text.cjs) */
+ return {lines,anchors,...(who.some(Boolean)?{who}:{})};}
 function packs(dir){let names;try{names=fs.readdirSync(dir);}catch{return [];}return names.filter(n=>/\.pac$/i.test(n)).map(n=>path.join(dir,n)).filter(f=>{const l=pacList(f);return l&&l.some(e=>/^script\.src$/i.test(e.name))&&l.some(e=>/^text\.dat$/i.test(e.name));});}
 function scenes(dir){
  /* loose files (a patch folder, or an unpacked game) win over the archive */
@@ -56,4 +61,27 @@ const engine={
  /* the pair is read by archives() (loose pair or data.pac of a patch folder), never as one loose file */
  parse,test:()=>false,
 };
-module.exports={engine,parse,pacList,pacRead,decryptText,textTable,scriptRefs,JOIN};
+const bridge=require('./rust-reader.cjs');
+function looseFilesTable(dir){return kit.files(dir,{name:/^file\.dat$/i})[0];}
+function semanticSources(dir,root){
+ return [bridge.executable(root),...engine.sources(dir),looseFilesTable(dir)].filter(Boolean);
+}
+function resources(dir){
+ const loose=looseFilesTable(dir);
+ if(loose)return decryptText(fs.readFileSync(loose));
+ const pack=packs(dir)[0];
+ const index=pack&&pacList(pack).find(e=>/^file\.dat$/i.test(e.name));
+ return index?decryptText(pacRead(pack,index)):Buffer.alloc(0);
+}
+function semanticScenes(dir,root){
+ const scripts=engine.scenes(dir).map(scene=>({name:scene.name,read(){
+  const pair=scene.read(),split=pair.indexOf(JOIN),code=pair.subarray(0,split);
+  const text=decryptText(pair.subarray(split+JOIN.length)),sizes=Buffer.alloc(9);
+  sizes.writeUInt32LE(code.length);sizes.writeUInt32LE(text.length,4);
+  const table=textTable(text);
+  if(table&&scriptDecoder(scriptRefs(code),table).encoding==='gbk')sizes[8]=1;
+  return Buffer.concat([sizes,code,text,resources(dir)]);
+ }}));
+ return bridge.framed(root,'softpal',scripts);
+}
+module.exports={semanticSources,semanticScenes,engine,parse,pacList,pacRead,decryptText,textTable,scriptRefs,JOIN};

@@ -30,6 +30,16 @@ test('hook DLL: GDI functions skip only matched dialogue and otherwise pass thro
  const e=read('native/megulithook/embed_util.cc');
  assert.match(e,/if \(hp\.embed_hook_font\)\s*\{\s*MeguLitGdiHide::FontWanted = true;\s*attachFunction\(hp\.embed_hook_font\);/,'font switching only when an embed hook asked for it, as before');
  for(const f of ['build-x86.cmd','build-x64.cmd'])assert.match(read('native/megulithook/'+f),/for %%F in \(MeguLitGdiHide\.h (MeguLitDrawSkip\.h )?(MeguLitMarks\.h )?(MeguLitEmbedWait\.h )?texthook\.cc hijackfuns\.cc embed_util\.cc( main\.cc)?( veh_hook\.cpp)?( hookfinder\.cc)?( enginecontrol\.cpp)?\) do copy \/y/,f);});
+test('name plates, per engine: only an engine whose profile declares name brackets has its leading bracketed name left out of the hide; the self-test runs in CI',()=>{
+ const h=read('native/megulithook/MeguLitGdiHide.h');
+ assert.ok(h.includes('bool named = Brackets(open, close)')&&h.includes('if (named)'),'the name rule runs only when the engine declared it');
+ assert.ok(h.includes('L"Local\\\\MeguLitNameSpan-%lu"'));
+ const b=read('native/HookBridge.cs');
+ assert.ok(b.includes('SetNameBrackets(d!=null&&d.TryGetValue("nameBrackets",out av)?av as string:null);')&&b.includes('"Local\\\\MeguLitNameSpan-"+Pid'),'HookBridge maps the declared brackets from the profile');
+ const builds=JSON.parse(read('native/native-builds.json'));
+ assert.ok(builds.find(n=>n.name==='fontprobe'&&n.ci===true).selftests.includes('native/megulithook/selftest/run-gdihide.cmd'),'CI runs the GDI hide self-test');
+ const s=read('native/megulithook/selftest/gdihide.cpp');
+ for(const name of ['an engine without a name declaration: unchanged','declared 【】: the plate keeps 隼人','declared 【】: an unclosed bracket leaves the whole line to hide','the declaration withdrawn: unchanged behaviour again'])assert.ok(s.includes(name),name);});
 test('host: probe on selection, hide-only only after the DLL reports a hidden string',()=>{
  const b=read('native/HookBridge.cs');
  assert.ok(b.includes('static bool Armed(Candidate c){return c!=null&&(c.embed||c.gdiProbe);}'));
@@ -101,8 +111,8 @@ test('host: the probe switches the probed stream on without replacement, keeps i
  assert.match(b,/static bool GlyphWanted\(\)\{lock\(Gate\)\{Candidate c;return !GpuSact2Ready&&!HookTarget\.ChineseText&&!GlyphCached&&Enabled&&\(ReplacementEnabled\|\|ProbeWanted\)&&Selected!=""/,'glyph hide lines are pushed while probing unless the engine has its own painter or displays Chinese');});
 test('reader: where the hook cannot hide the game text, MeguLit does not paint a second copy of the Japanese line over it',()=>{
  const g=read('web/reader/modules/gal.js');
- assert.match(g,/body\.tomoyo-gal-bound\.megulit-readonly-hook \.sentence-window:not\(\.tome-island-page\) \.sentence-text \.char-token \{ -webkit-text-fill-color:transparent!important;/);
- assert.match(g,/megulit-ruby-base\[data-tomoyo-reading\]::before \{ -webkit-text-fill-color:var\(--tomoyo-gal-color/,'ruby keeps its own fill');});
+ assert.match(g,/body\.megulit-gal-bound\.megulit-readonly-hook \.sentence-window:not\(\.megulit-island-page\) \.sentence-text \.char-token \{ -webkit-text-fill-color:transparent!important;/);
+ assert.match(g,/megulit-ruby-base\[data-megulit-reading\]::before \{ -webkit-text-fill-color:var\(--megulit-gal-color/,'ruby keeps its own fill');});
 test('release stops on a hook or font DLL older than the hide sources it ships with',()=>{
  const r=read('Release.ps1');
  assert.match(r,/'native\/megulithook\/MeguLitGdiHide\.h','native\/megulithook\/MeguLitHook32\.dll','MeguLit_GDIHIDE'/);

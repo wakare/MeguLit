@@ -20,6 +20,15 @@ class AnkiReviewer{
  // mining deck (MeguLit or the user's own) selected by default.
  async status(){try{const version=await this.call('version');let decks;try{decks=orderDecks(await this.call('deckNamesAndIds'));}catch{decks=await this.call('deckNames');}
   const defaultDeck=decks.includes(this.config.ankiDeck)?this.config.ankiDeck:decks[0]||'';return {connected:true,version,decks,defaultDeck};}catch(error){return {connected:false,reason:error.message};}}
+ sourceHidden(card){
+  const title=card.fields?.Game?.value;
+  if(title){
+   const {html}=require('../core/anki.cjs');
+   if(this.db.prepare('SELECT title FROM games WHERE hidden_at IS NOT NULL').all().some(g=>g.title===title||html(g.title)===title))return true;
+  }
+  if(!card.note||!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='anki_links'").get())return false;
+  return !!this.db.prepare('SELECT 1 FROM anki_links l JOIN vocabulary v ON v.id=l.word_id WHERE l.note_id=? AND NOT EXISTS (SELECT 1 FROM visible_vocabulary w WHERE w.id=v.id)').get(card.note);
+ }
  async snapshot(expectedId=null,{recover=false}={}){
   let card;try{card=await this.call('guiCurrentCard');}catch(error){if(error.message==='ANKI_REVIEW_INACTIVE')return {done:true};throw error;}if(!card)return {done:true};
   if(expectedId!=null&&Number(card.cardId)!==Number(expectedId))throw Error('ANKI_CARD_CHANGED');
@@ -31,10 +40,11 @@ class AnkiReviewer{
     if(action.card_id===Number(card.cardId))recovered=true;
    }
   }
+  if(this.sourceHidden(card)){this.saveSession(null);return {done:false,hiddenSource:true};}
   const previous=recovered?null:this.session(),shown=previous?.cardId===Number(card.cardId)&&previous.answerShown===true;
   this.saveSession({cardId:Number(card.cardId),answerShown:shown,buttons:Array.isArray(card.buttons)?card.buttons.filter(n=>[1,2,3,4].includes(n)):[1,2,3,4]});
   const html=(card.css?'<style>'+String(card.css)+'</style>':'')+String((shown?card.answer:card.question)||'');
-  return {done:false,cardId:Number(card.cardId),deck:card.deckName||'',answerShown:shown,buttons:Array.isArray(card.buttons)?card.buttons.filter(n=>[1,2,3,4].includes(n)):[1,2,3,4],intervals:card.nextReviews||[],hasAudio:/\[sound:|\[anki:play:|<audio\b/i.test(html),manualAudio:/<audio controls preload="none" src="tomoyo_/i.test(html),html:await this.withMedia(html,card)};
+  return {done:false,cardId:Number(card.cardId),deck:card.deckName||'',answerShown:shown,buttons:Array.isArray(card.buttons)?card.buttons.filter(n=>[1,2,3,4].includes(n)):[1,2,3,4],intervals:card.nextReviews||[],hasAudio:/\[sound:|\[anki:play:|<audio\b/i.test(html),manualAudio:/<audio controls preload="none" src="(?:tomoyo|megulit)_/i.test(html),html:await this.withMedia(html,card)}; // @legacy-tomoyo
  }
  async start(deck){
   const decks=await this.call('deckNames');if(!decks.includes(deck))throw Error('ANKI_DECK_MISSING');
@@ -101,7 +111,7 @@ class AnkiReviewer{
   /* (user 2026-11-12) a game-voice clip that is silent (music recorded under an unvoiced line, then separated) is
      replaced, once, by the synthesized sentence under the same media name, so the card plays the line again */
   const cache=require('../core/anki-media-cache.cjs');
-  if(this.speak||this.gameVoice)for(const [name,src] of media){if(!/^tomoyo_g_[a-f0-9]+\.wav$/.test(name))continue;try{
+  if(this.speak||this.gameVoice)for(const [name,src] of media){if(!/^(?:tomoyo|megulit)_g_[a-f0-9]+\.wav$/.test(name))continue;try{ // @legacy-tomoyo
    const buf=Buffer.from(src.slice(src.indexOf(',')+1),'base64');
    const at=html.indexOf(name),before=at<0?'':html.slice(Math.max(0,at-4000),at),m=[...before.matchAll(/<span class="tm-jp">([\s\S]*?)<\/span><span class="tm-play">/g)].pop();
    const text=m?m[1].replace(/<rt>[\s\S]*?<\/rt>|<rp>[\s\S]*?<\/rp>/g,'').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').trim():'';if(!text||text.length>400)continue;
@@ -116,7 +126,7 @@ class AnkiReviewer{
    if(!this.speak||cache.isSynth(this.mediaDir,name))continue;
    const voice=await this.speak(text);if(!voice?.data)continue;await this.call('storeMediaFile',{filename:name,data:voice.data});cache.write(this.mediaDir,name,voice.data);cache.markSynth(this.mediaDir,name);media.set(name,'data:audio/wav;base64,'+voice.data);}catch{}}
   const ch=name=>cache.isSynth(this.mediaDir,name)?'sentence':undefined;
-  return html.replace(/<audio controls preload="none" src="(tomoyo_[a-f0-9_gs]+\.(?:wav|ogg|mp3|m4a))"><\/audio>/gi,(all,name)=>media.has(name)?audio.player(media.get(name),name,ch(name)):all)
+  return html.replace(/<audio controls preload="none" src="((?:tomoyo|megulit)_[a-f0-9_gs]+\.(?:wav|ogg|mp3|m4a))"><\/audio>/gi,(all,name)=>media.has(name)?audio.player(media.get(name),name,ch(name)):all) // @legacy-tomoyo
    .replace(/\[anki:play:([qa]):(\d+)\]/g,(_,side,index)=>{const name=play.get(side+':'+index),src=media.get(name);return src?audio.player(src,name,ch(name)):audio.replay();}).replace(/\[sound:([^\]\r\n]+)\]/g,(_,name)=>media.has(name)?audio.player(media.get(name),name,ch(name)):'').replace(/\b(src|href)\s*=\s*(["'])([^"']+)\2/gi,(all,key,quote,name)=>media.has(name)?key+'='+quote+media.get(name)+quote:all);
  }
 }
@@ -135,7 +145,7 @@ AnkiReviewer.prototype.practice=async function(deck,advance=false,resume=false){
  const save=()=>this.db.prepare('INSERT OR REPLACE INTO meta VALUES (?,?)').run('anki-practice',JSON.stringify(state));
  while(state.index<state.ids.length){
   const [card]=await this.call('cardsInfo',{cards:[state.ids[state.index]]});
-  if(!card){state.index++;continue;}
+  if(!card||this.sourceHidden(card)){state.index++;continue;}
   const style=card.css?'<style>'+String(card.css)+'</style>':'';
   const out={done:false,practice:true,deck,cardId:Number(card.cardId),position:state.index+1,total:state.ids.length,question:await this.withMedia(style+String(card.question||''),card),answer:await this.withMedia(style+String(card.answer||''),card)};
   save();return out;

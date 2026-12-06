@@ -9,8 +9,72 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+// Each JSON line is one already unpacked script from the existing archive provider.
+fn parse_artemis(input: &str) -> Result<Vec<megulit_engine::Script>, Box<dyn std::error::Error>> {
+    use megulit_engine::ScriptParser;
+    use std::io::{BufRead, BufReader};
+    #[derive(serde::Deserialize)]
+    struct Scene { name: String, source: String }
+    let mut scripts = Vec::new();
+    for line in BufReader::new(std::fs::File::open(input)?).lines() {
+        let scene: Scene = serde_json::from_str(&line?)?;
+        if let Some(script) = megulit_engine::artemis::Ast.parse(&scene.name, scene.source.as_bytes())? {
+            scripts.push(script);
+        }
+    }
+    Ok(scripts)
+}
+
+fn parse(engine: &str, input: &str, output: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufReader, BufWriter};
+    let scripts = match engine {
+        "majiro" => megulit_engine::framed_scenes(input,megulit_engine::majiro::scene)?,
+        "nexas" => megulit_engine::framed_scenes(input,megulit_engine::nexas::scene)?,
+        "artemis" => parse_artemis(input)?,
+        "catsystem2" | "catsystem2-original" => megulit_engine::catsystem2::parse(
+            BufReader::new(std::fs::File::open(input)?),engine=="catsystem2-original")?,
+        "catsystem2-text" => megulit_engine::catsystem2::decoded(BufReader::new(std::fs::File::open(input)?))?,
+        "shiinario" => megulit_engine::framed_scenes(input,megulit_engine::shiinario::scene)?,
+        "bgi" => megulit_engine::framed_scenes(input,megulit_engine::bgi::scene)?,
+        "cmvs" => megulit_engine::cmvs::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "softpal" => megulit_engine::framed_scenes(input,megulit_engine::softpal::scene)?,
+        "advhd" => megulit_engine::framed_scenes(input,megulit_engine::advhd::scene)?,
+        "nscripter" => megulit_engine::nscripter::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "qlie" => megulit_engine::framed_scenes(input,megulit_engine::qlie::scene)?,
+        "renpy" => megulit_engine::renpy::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "reallive" => megulit_engine::reallive::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "malie" => megulit_engine::framed_scenes(input,megulit_engine::malie::scene)?,
+        "siglus" => megulit_engine::siglus::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "yuris" => megulit_engine::yuris::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "tyrano" => megulit_engine::tyrano::parse(BufReader::new(std::fs::File::open(input)?))?,
+        "fvp" => megulit_engine::framed_scenes(input,megulit_engine::fvp::scene)?,
+        _ => return Err("unknown script parser".into()),
+    };
+    #[derive(serde::Serialize)]
+    struct Parsed { scripts: Vec<megulit_engine::Script> }
+    let mut writer = BufWriter::new(std::fs::File::create(output)?);
+    serde_json::to_writer(&mut writer, &Parsed { scripts })?;
+    std::io::Write::flush(&mut writer)?;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["classify", "cmvs"] {
+        let mut bytes = Vec::new();
+        if std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes).is_err() { return ExitCode::FAILURE; }
+        return match serde_json::to_writer(std::io::stdout().lock(), &megulit_engine::cmvs::classify(&bytes)) {
+            Ok(()) => ExitCode::SUCCESS, Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if let [cmd, engine, input, output] = args.as_slice() {
+        if cmd == "parse" {
+            return match parse(engine, input, output) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            };
+        }
+    }
     if args.first().map(String::as_str) != Some("dump") || args.len() < 2 {
         eprintln!("usage: megulit-engine dump <game folder> [--out file.json] [--stats] [--only archive.xp3 ...]");
         return ExitCode::from(1);

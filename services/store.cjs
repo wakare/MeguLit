@@ -38,9 +38,44 @@ CREATE TABLE IF NOT EXISTS novel_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, novel_id TEXT NOT NULL, seconds INTEGER NOT NULL DEFAULT 0,
   characters INTEGER NOT NULL DEFAULT 0, occurred_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS novel_reading_sessions (
+  id TEXT PRIMARY KEY, novel_id TEXT NOT NULL, title TEXT NOT NULL, format TEXT NOT NULL,
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, active_seconds INTEGER NOT NULL DEFAULT 0,
+  characters INTEGER NOT NULL DEFAULT 0, sentences INTEGER NOT NULL DEFAULT 0,
+  chapter_idx INTEGER, char_offset INTEGER, page INTEGER, percent REAL, bilingual INTEGER,
+  measured INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS novel_reading_days (
+  device TEXT NOT NULL, book_id TEXT NOT NULL, day TEXT NOT NULL, title TEXT NOT NULL,
+  seconds INTEGER NOT NULL, characters INTEGER NOT NULL, sentences INTEGER NOT NULL, sessions INTEGER NOT NULL,
+  PRIMARY KEY(device,book_id,day)
+);
+CREATE INDEX IF NOT EXISTS novel_reading_days_by_day ON novel_reading_days(day);
+CREATE TABLE IF NOT EXISTS novel_reading_batches (
+  session_id TEXT NOT NULL, sequence INTEGER NOT NULL, novel_id TEXT NOT NULL, event_id INTEGER UNIQUE,
+  PRIMARY KEY(session_id, sequence)
+);
+CREATE TABLE IF NOT EXISTS novel_reading_dialogue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES novel_reading_sessions(id),
+  locator TEXT NOT NULL, text TEXT NOT NULL, translation TEXT NOT NULL DEFAULT '',
+  read_at INTEGER NOT NULL, chapter_idx INTEGER NOT NULL, char_offset INTEGER NOT NULL, page INTEGER NOT NULL,
+  UNIQUE(session_id, locator)
+);
+CREATE INDEX IF NOT EXISTS novel_reading_sessions_by_time ON novel_reading_sessions(started_at);
+CREATE INDEX IF NOT EXISTS novel_reading_dialogue_by_time ON novel_reading_dialogue(read_at);
+CREATE TRIGGER IF NOT EXISTS grammar_book_translation_edit AFTER UPDATE OF translation ON novel_reading_dialogue
+ WHEN OLD.translation IS NOT NEW.translation
+ BEGIN INSERT INTO meta(key,value) VALUES('grammar-book-reading-revision',1)
+ ON CONFLICT(key) DO UPDATE SET value=value+1; END;
 CREATE TABLE IF NOT EXISTS novel_sources (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'wenku', base_url TEXT NOT NULL DEFAULT '',
   cookie TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0, checked_at INTEGER
+);
+${require('./game-metadata.cjs').SCHEMA}
+CREATE TABLE IF NOT EXISTS novel_classification (
+  novel_id TEXT PRIMARY KEY, manual_kind TEXT NOT NULL DEFAULT '', authority_kind TEXT NOT NULL DEFAULT '',
+  authority_source TEXT NOT NULL DEFAULT '', file_kind TEXT NOT NULL DEFAULT '', facets TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS novel_events_by_time ON novel_events(occurred_at);
 CREATE INDEX IF NOT EXISTS novel_chapters_by_book ON novel_chapters(novel_id,idx);
@@ -110,6 +145,12 @@ function openStore(root) {
   const db = new DatabaseSync(brand.databasePath(root));
   db.exec('PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON;');
   db.exec(SCHEMA);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('novel_reading_sessions') WHERE name='bilingual'").get()) {
+    db.exec('ALTER TABLE novel_reading_sessions ADD COLUMN bilingual INTEGER');
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('novel_reading_sessions') WHERE name='measured'").get()) {
+    db.exec('ALTER TABLE novel_reading_sessions ADD COLUMN measured INTEGER NOT NULL DEFAULT 0');
+  }
   if(!db.prepare("SELECT value FROM meta WHERE key='megulit-path-migration'").get()){
     const update=db.prepare('UPDATE games SET executable=?,cover=? WHERE id=?');
     for(const row of db.prepare('SELECT id,executable,cover FROM games').all())update.run(brand.relocated(row.executable,root),brand.relocated(row.cover,root),row.id);
@@ -123,10 +164,12 @@ function openStore(root) {
   if(!db.prepare('PRAGMA table_info(games)').all().some(column=>column.name==='removed_at'))db.exec('ALTER TABLE games ADD COLUMN removed_at INTEGER');
   if(!db.prepare('PRAGMA table_info(games)').all().some(column=>column.name==='hidden_at'))db.exec('ALTER TABLE games ADD COLUMN hidden_at INTEGER');
   require('./saved-sentences.cjs').migrate(db);
+  require('./visible-learning.cjs').install(db);
   require('./series-migration.cjs').migrateSeries(db,root);
   try{require('./wait-marker-migration.cjs').migrateWaitMarker(db,root);}catch(error){console.warn('wait marker migration',error.message);}
   try{require('./font-follow-migration.cjs').migrateFontFollow(db,root);}catch(error){console.warn('font follow migration',error.message);}
   try{require('./ruby-font-migration.cjs').migrateRubyFont(db,root);}catch(error){console.warn('ruby font migration',error.message);}
+  try{require('./japanese-font-migration.cjs').migrateJapaneseFont(db,root);}catch(error){console.warn('japanese font migration',error.message);}
   reconcileRemovedGames(db);
   /* 2026-11-15 the store is opened for every service request, and the duplicate scan reads every game row and its files:
      a CPU profile of the host (沙耶の唄, in-place drawing) showed 25 of 48 s inside dedupe, single stalls up to 3.2 s, which
@@ -157,7 +200,9 @@ function finalizeMigration(root,snapshot,db,counts){
     const native=readJSON(path.join(snapshot,'config','native-preferences.json'));
     const translation=readJSON(path.join(snapshot,'config','preferences.json'));
     const ui=readJSON(path.join(snapshot,'config','ui-state.json'));
-    const language=['zh','ja','en'].includes(ui['tomoyo-ui-language'])?ui['tomoyo-ui-language']:['zh','ja','en'].includes(native.uiLanguage)?native.uiLanguage:'zh';
+    const uiLanguage=['megulit-ui-language','tomoyo-ui-language'] // @legacy-tomoyo
+      .map(k=>ui[k]).find(v=>['zh','ja','en'].includes(v));
+    const language=uiLanguage?uiLanguage:['zh','ja','en'].includes(native.uiLanguage)?native.uiLanguage:'zh';
     fs.writeFileSync(prefsFile,JSON.stringify({schema:1,language,accent:translation.themeColor||'#ad1539',closeToTray:typeof native.closeToTray==='boolean'?native.closeToTray:true,username:typeof native.username==='string'?native.username:'',fontFamily:'',homeBackground:'',backgroundDim:.78},null,2));
   }
   fs.writeFileSync(path.join(root,'migration','migration-report.json'),JSON.stringify({schema:1,createdAt:db.prepare("SELECT value FROM meta WHERE key='migration-complete'").get().value,counts,games:db.prepare('SELECT COUNT(*) AS n FROM games').get().n,independentSchema:true,legacyRuntimeRequired:false,localStorage:'Checkpoint preserved; restored values require WebView verification',inheritedGameTests:'235 reported in source handoff; not rerun in a game'},null,2));
@@ -239,10 +284,17 @@ function activeOnDay(session, start, end) {
 function cleanHomeShowcase(value){const v=value&&typeof value==='object'?value:{},ids=list=>Array.isArray(list)?[...new Set(list.filter(x=>typeof x==='string'&&x.length<200))].slice(0,500):[];return {mode:v.mode==='pick'?'pick':'auto',order:ids(v.order),pinned:ids(v.pinned),hidden:ids(v.hidden)};}
 /* defaults for each page's veil (web/page-veils.js lists the same pages) */
 const PAGE_VEILS={home:{a:.35,s:0,b:14},detail:{a:.25,s:0,b:8},leaderboard:{a:.3,s:0,b:10},history:{a:.3,s:0,b:10}};
+function normalizeHomeFontScale(value) {
+  if (!Number.isFinite(value)) return 1;
+  const clamped = Math.max(0.85, Math.min(1.3, value));
+  const levels = [0.85, 1, 1.15, 1.3];
+  return levels[Math.round((clamped * 100 - 85) / 15)];
+}
+
 function publicPreferences(root) {
   const p=readJSON(path.join(root,'data','preferences.json'));
   const veil=(v,d,max)=>Number.isFinite(v)?Math.max(0,Math.min(max,v)):d;
-  return { homeShowcase:cleanHomeShowcase(p.homeShowcase), pageVeils:Object.fromEntries(Object.entries(PAGE_VEILS).map(([k,d])=>{const v=p.pageVeils&&typeof p.pageVeils==='object'&&p.pageVeils[k]||{};return [k,{a:veil(v.a,d.a,1),s:veil(v.s,d.s,1),b:veil(v.b,d.b,40)}];})), language:['zh','ja','en'].includes(p.language)?p.language:'zh', accent:/^#[0-9a-f]{6}$/i.test(p.accent)?p.accent:'#ad1539',closeToTray:p.closeToTray!==false,closeAsk:p.closeAsk!==false,glow:p.glow!==false,homeFontScale:Number.isFinite(p.homeFontScale)?Math.max(.85,Math.min(1.3,p.homeFontScale)):1,glowSpeed:Number.isFinite(p.glowSpeed)?Math.max(.25,Math.min(3,p.glowSpeed)):1,goldColor:/^#[0-9a-f]{6}$/i.test(p.goldColor)?p.goldColor:'',barColor:/^#[0-9a-f]{6}$/i.test(p.barColor)?p.barColor:'#1a1110',glassColor:/^#[0-9a-f]{6}$/i.test(p.glassColor)?p.glassColor:'',username:typeof p.username==='string'?p.username.slice(0,80):'',themeMode:['dark','black','light'].includes(p.themeMode)?p.themeMode:'dark',fontFamily:typeof p.fontFamily==='string'?p.fontFamily.slice(0,120):'',homeBackground:typeof p.homeBackground==='string'&&(p.homeBackground||p.defaultBackground110)?p.homeBackground:'background.jpg',backgroundDim:Math.max(0,Math.min(1,Number(p.backgroundDim ?? .78))),defaultBackground110:p.defaultBackground110===true,accentPresets:cleanAccentPresets(p.accentPresets) };
+  return { homeShowcase:cleanHomeShowcase(p.homeShowcase), pageVeils:Object.fromEntries(Object.entries(PAGE_VEILS).map(([k,d])=>{const v=p.pageVeils&&typeof p.pageVeils==='object'&&p.pageVeils[k]||{};return [k,{a:veil(v.a,d.a,1),s:veil(v.s,d.s,1),b:veil(v.b,d.b,40)}];})), language:['zh','ja','en'].includes(p.language)?p.language:'zh', accent:/^#[0-9a-f]{6}$/i.test(p.accent)?p.accent:'#ad1539',closeToTray:p.closeToTray!==false,closeAsk:p.closeAsk!==false,glow:p.glow!==false,homeFontScale:normalizeHomeFontScale(p.homeFontScale),glowSpeed:Number.isFinite(p.glowSpeed)?Math.max(.25,Math.min(3,p.glowSpeed)):1,goldColor:/^#[0-9a-f]{6}$/i.test(p.goldColor)?p.goldColor:'',barColor:/^#[0-9a-f]{6}$/i.test(p.barColor)?p.barColor:'#1a1110',glassColor:/^#[0-9a-f]{6}$/i.test(p.glassColor)?p.glassColor:'',username:typeof p.username==='string'?p.username.slice(0,80):'',themeMode:['dark','black','light'].includes(p.themeMode)?p.themeMode:'dark',fontFamily:typeof p.fontFamily==='string'?p.fontFamily.slice(0,120):'',homeBackground:typeof p.homeBackground==='string'&&(p.homeBackground||p.defaultBackground110)?p.homeBackground:'background.jpg',backgroundDim:Math.max(0,Math.min(1,Number(p.backgroundDim ?? .78))),defaultBackground110:p.defaultBackground110===true,accentPresets:cleanAccentPresets(p.accentPresets) };
 }
 // User-saved accent colours, newest first; the oldest drops off past eight.
 function cleanAccentPresets(list){return [...new Set((Array.isArray(list)?list:[]).filter(v=>/^#[0-9a-f]{6}$/i.test(v)).map(v=>v.toLowerCase()))].slice(0,8);
@@ -258,12 +310,13 @@ function imageData(root,folder,name) {
 }
 function games(db,root,{includeRemoved=false}={}) {
   /* the readonly verdict of another build is shown as untested (services/hook-verdict.cjs) */let version;const build=()=>version??=require('./hook-verdict.cjs').appVersion(root);
-  return db.prepare(`SELECT g.*, MAX(s.started_at) AS last_read_at, COALESCE(SUM(s.active_seconds),0) AS reading_seconds, COALESCE(SUM(s.characters),0) AS characters,(SELECT COUNT(DISTINCT e.word_id) FROM examples e JOIN vocabulary v ON v.id=e.word_id WHERE e.game_id=g.id) AS learned_words FROM games g LEFT JOIN reading_sessions s ON g.id=s.game_id ${includeRemoved?'':'WHERE g.removed_at IS NULL'} GROUP BY g.id ORDER BY MAX(COALESCE(g.last_launched_at,0),COALESCE(MAX(s.started_at),0)) DESC,g.title`).all().map(g=>{let catalog={},vndbManual='',titleAliases=[];try{const original=JSON.parse(g.original||'{}');catalog=original.library||{};vndbManual=original.vndbManual||'';if(Array.isArray(original.titleAliases))titleAliases=original.titleAliases;}catch{}return({id:g.id,title:g.title,vndbId:String(vndbManual||catalog.vndbId||''),executable:g.executable,source:g.source,aliases:[...new Set([...(Array.isArray(catalog.names)?catalog.names:[]),...titleAliases])],status:g.status,removed:g.removed_at!=null,hidden:g.hidden_at!=null,lastLaunchedAt:g.last_launched_at||null,lastPlayedAt:Math.max(g.last_launched_at||0,g.last_read_at||0)||null,readingSeconds:g.reading_seconds,characters:g.characters,learnedWords:g.learned_words,engine:String(catalog.engine||''),localeMode:catalog.localeMode||(catalog.localeJapanese===true?'japanese':'auto'),hookSupport:require('./hook-verdict.cjs').shown(catalog,build()),cover:imageData(root,'covers',g.cover),available:!!g.executable&&fs.existsSync(g.executable)});});
+  /* brand, genres, themes, length, year and Chinese release of each work, for the library filters (services/game-metadata.cjs) */const works=require('./game-metadata.cjs').views(db,root),workId=require('./game-metadata.cjs').workId;
+  return db.prepare(`SELECT g.*, MAX(s.started_at) AS last_read_at, COALESCE(SUM(s.active_seconds),0) AS reading_seconds, COALESCE(SUM(s.characters),0) AS characters,(SELECT COUNT(DISTINCT e.word_id) FROM examples e JOIN vocabulary v ON v.id=e.word_id WHERE e.game_id=g.id) AS learned_words FROM games g LEFT JOIN reading_sessions s ON g.id=s.game_id ${includeRemoved?'':'WHERE g.removed_at IS NULL'} GROUP BY g.id ORDER BY MAX(COALESCE(g.last_launched_at,0),COALESCE(MAX(s.started_at),0)) DESC,g.title`).all().map(g=>{let catalog={},vndbManual='',titleAliases=[],runtimeProfile,work=null;try{const original=JSON.parse(g.original||'{}');work=works.get(workId(root,g,original))||null;catalog=original.library||{};runtimeProfile=require('./library-profile.cjs').forGame(g,original);vndbManual=original.vndbManual||'';if(Array.isArray(original.titleAliases))titleAliases=original.titleAliases;}catch{}return({id:g.id,title:g.title,vndbId:String(vndbManual||catalog.vndbId||''),executable:g.executable,source:g.source,aliases:[...new Set([...(Array.isArray(catalog.names)?catalog.names:[]),...titleAliases])],status:g.status,removed:g.removed_at!=null,hidden:g.hidden_at!=null,lastLaunchedAt:g.last_launched_at||null,lastPlayedAt:Math.max(g.last_launched_at||0,g.last_read_at||0)||null,readingSeconds:g.reading_seconds,characters:g.characters,learnedWords:g.learned_words,engine:String(runtimeProfile?.engine||catalog.engine||''),localeMode:catalog.localeMode||(catalog.localeJapanese===true?'japanese':'auto'),hookSupport:require('./hook-verdict.cjs').shown(catalog,build()),cover:imageData(root,'covers',g.cover),work,available:!!g.executable&&fs.existsSync(g.executable)});});
 }
 function home(db,root,now = new Date()) {
   const {start,end}=dayBounds(now);
-  const sessions=db.prepare('SELECT * FROM reading_sessions WHERE started_at<? AND COALESCE(ended_at,started_at)>=?').all(end,start);
-  let background={};try{background=JSON.parse(readJSON(path.join(root,'data','ui-state.json'))['tome-background']||'{}');}catch{}
-  return {games:games(db,root).filter(game=>!game.hidden),collections:require('./series.cjs').snapshot(db,root),preferences:publicPreferences(root),background,historyAppearance:{...require('./native-defaults.cjs'),...readJSON(path.join(root,'data','config','native-preferences.json'))},stats:{readingSeconds:sessions.reduce((n,s)=>n+activeOnDay(s,start,end),0),words:db.prepare('SELECT COUNT(*) AS n FROM vocabulary').get().n,lookups:db.prepare('SELECT COUNT(*) AS n FROM lookup_events WHERE occurred_at>=? AND occurred_at<?').get(start,end).n},capabilities:{launcher:true,library:true,history:true,vocabulary:true,overlay:false,advancedSettings:true},migration:readJSON(path.join(root,'migration','migration-report.json'))};
+  const sessions=db.prepare('SELECT * FROM visible_reading_sessions WHERE started_at<? AND COALESCE(ended_at,started_at)>=?').all(end,start);
+  let background={};try{background=JSON.parse(require('./ui-state-keys.cjs').upgradeUiState(readJSON(path.join(root,'data','ui-state.json')))['megulit-background']||'{}');}catch{}
+  return {games:games(db,root).filter(game=>!game.hidden),collections:require('./series.cjs').snapshot(db,root),workLabels:require('./game-metadata.cjs').labels,workPending:require('./game-metadata.cjs').pending(db,root),preferences:publicPreferences(root),background,historyAppearance:{...require('./native-defaults.cjs'),...readJSON(path.join(root,'data','config','native-preferences.json'))},stats:{readingSeconds:sessions.reduce((n,s)=>n+activeOnDay(s,start,end),0),words:db.prepare('SELECT COUNT(*) AS n FROM visible_vocabulary').get().n,lookups:db.prepare('SELECT COUNT(*) AS n FROM visible_lookup_events WHERE occurred_at>=? AND occurred_at<?').get(start,end).n,total:require('./leaderboard.cjs').journeyTotals(db,now)},capabilities:{launcher:true,library:true,history:true,vocabulary:true,overlay:false,advancedSettings:true},migration:readJSON(path.join(root,'migration','migration-report.json'))};
 }
-module.exports={SCHEMA,openStore,migrate,dayBounds,activeOnDay,publicPreferences,cleanHomeShowcase,imageData,games,home,readJSON,jsonify,gameId,reconcileRemovedGames};
+module.exports={SCHEMA,openStore,migrate,dayBounds,activeOnDay,publicPreferences,normalizeHomeFontScale,cleanHomeShowcase,imageData,games,home,readJSON,jsonify,gameId,reconcileRemovedGames};

@@ -8,6 +8,7 @@ One Cloudflare Worker that MeguLit's online features talk to, so nothing depends
 | `POST /api/adaptation`, `POST /api/adaptation/query`, `GET /api/adaptation?fp=` | 共享适配 (`services/shared-adaptation-sync.cjs`) | D1 `adaptation_records` |
 | `POST` / `GET` / `DELETE /api/leaderboard` | 排行榜 (`services/leaderboard.cjs`) | D1 `leaderboard_*` |
 | `POST/GET/DELETE /api/leaderboard/avatar`, `GET /api/avatar/:id`, `POST /api/avatar/:id/report` | 排行榜头像 | R2 `avatars/`, D1 `avatars`, `avatar_reports`, `moderation_queue` |
+| `POST/GET/DELETE /api/leaderboard/banner`, `GET /api/banner/:id` | 个人主页背景图 | R2 `banners/`, D1 `banners` |
 | `GET /api/hotwords` + weekly cron | 每周热词 | D1 `hot_lookups` (raw, deleted after settling), `hot_awards`, `hot_weeks` |
 | `/api/auth/*`, `/api/me`, `/api/sync/*` | 账号与云同步 (`relay/ACCOUNTS.md`) | D1 `accounts`, `account_sessions`, `sync_records` |
 | `GET /api/health` | checks | none |
@@ -202,6 +203,14 @@ hover card.
 - Period keys must match the server's current week/month within ±14 hours. Values above realistic caps (`CAPS` in `src/validate.js`) are rejected.
 - Sending a POST without `games` removes the user's per-game rows (the user turned 公开读过的游戏 off).
 
+#### 文库与阅读榜的联调
+
+v1 的个人周榜、月榜和总榜共用 `stats`。客户端把文库实测的字数和有效阅读秒数加到游戏汇总中，同一自然日内读书和玩游戏只计一个连续阅读日。扫描版 PDF 有阅读时长时也能计入；字数取自实际采集到的文本。早期只保存进度或估算字数的记录留在本机。书名、原文和进度不会随文库贡献发送。`games` 仍按用户的游戏公开设置生成。这个接入复用现有 Worker 和 D1 表。
+
+创建者可用 `node --test --test-name-pattern="measured book" validation/relay.test.cjs` 在隔离数据库验证客户端提交、服务端入榜和排名查询。发布前可在预发布环境用测试账号对照「我的数据」与同一周期的榜单返回值。
+
+如需开放按书籍的社区榜，请先确定书籍公开授权和作品标识（同名游戏与书籍、不同卷、双语版的归属）。建议单独征得公开书名的同意，再扩展 Worker 的提交与查询、D1 迁移及撤回共享时的清理。现有“公开游戏”授权仅覆盖游戏。
+
 ### Shared adaptation
 
 ```
@@ -240,6 +249,28 @@ POST   /api/avatar/<avatar id>/report[?id=<uuid>]   → {"ok":true,"hidden":bool
 With `authorization: Bearer <account token>` the account is the identity instead of the install id (one row and one
 avatar across PCs). The user must have joined the leaderboard first (403 `NOT_JOINED`). Leaderboard rows carry
 `avatar` (the approved id or null); avatar ids are random per upload and say nothing about the user.
+
+### Profile banners (1.4.32)
+
+```
+POST   /api/leaderboard/banner?id=<uuid>   body: still WebP, 3:1, 480–960 px wide, ≤ 160 KB, content-type image/webp
+                                            → {"ok":true,"status":"approved"|"rejected","reason","banner":"<32 hex>"|null}
+GET    /api/leaderboard/banner?id=<uuid>   → {"banner":"<32 hex>"|null}
+DELETE /api/leaderboard/banner?id=<uuid>   → {"ok":true}
+GET    /api/banner/<banner id>              → image/webp, only while the row in `banners` exists
+```
+
+Same identity, `NOT_JOINED` rule and hourly limit (5 uploads, bucket `banner`) as the avatar. The bytes go through the
+same vision check first; a refused picture is not stored and the previous banner stays (no appeal). The app crops and
+encodes 960×320 WebP. Profile cards (`GET /api/profile/:pid`) carry `banner`. Leaving the leaderboard or deleting the
+account removes it. To take one user's banner down by hand:
+
+```
+npx wrangler d1 execute megulit-relay --remote --command "DELETE FROM banners WHERE id_hash=(SELECT id_hash FROM profiles WHERE pid='<pid>')"
+```
+
+(the R2 object under `banners/` can then be deleted with `npx wrangler r2 object delete`; it is never served without
+its row).
 
 ### Appeals (the check got it wrong)
 

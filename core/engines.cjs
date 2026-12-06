@@ -3,6 +3,7 @@
 // Extra translation engines (list follows LunaTranslator's online / API / LLM engines).
 // kind: llm = OpenAI-compatible chat API, mt = machine translation API, free = no key needed.
 const {createHash,createHmac,randomUUID}=require('node:crypto');
+const {singleResult}=require('./translation-format.cjs');
 
 const ENGINES={
  // free
@@ -50,6 +51,13 @@ const MODELS={
 function modelsFor(provider){const list=[...(MODELS[provider]||[])],def=ENGINES[provider]?.model;if(def&&!list.includes(def))list.unshift(def);return list;}
 const GROUPS={free:'免费',api:'翻译 API',llm:'大模型',local:'本地 / 离线'};
 const SAKURA_SYSTEM='你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。';
+/* 2026-11-29 the prompts the model makers publish, word for word (checked against them on this date):
+   - Sakura v1.0: SakuraLLM README 「prompt格式」 (v1.0pre1) and the Sakura-14B-Qwen2.5-v1.0-GGUF card
+   - Sakura-GalTransl 7B v3.7 / 14B v3.8 and GalTransl v4 4B: the Sakura-GalTransl-7B-v3.7 card 「请求方式」 (the others say "same as")
+   The glossary line is src->dst #note; GalTransl's history is 「历史翻译：」 and the previous translations, one per line. */
+const SAKURA_PROMPT={user:'将下面的日文文本翻译成中文：',glossary:'根据以下术语表（可以为空）：\n',glossaryUser:'\n将下面的日文文本根据对应关系和备注翻译成中文：'};
+const GALTRANSL_SYSTEM='你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，注意不要混淆使役态和被动态的主语和宾语，不要擅自添加原文中没有的特殊符号，也不要擅自增加或减少换行。';
+const GALTRANSL_PROMPT='[History]\n参考以下术语表（可为空，格式为src->dst #备注）：\n[Glossary]\n根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n[Input]';
 const supportsTranslationTarget=(provider,target)=>provider!=='sakura'||target!=='en';
 
 function splitPair(key){const m=/^\s*([^:：|\s]+)\s*[:：|]\s*(\S+)\s*$/.exec(key||'');if(!m)throw Error('密钥格式应为「ID:密钥」（中间用英文冒号）');return [m[1],m[2]];}
@@ -87,17 +95,17 @@ async function machineTranslate(id,text,apiKey,fetcher,signal,lang='zh'){
    if(b.Code&&String(b.Code)!=='200')throw Error('阿里云翻译：'+(b.Message||b.Code));return b?.Data?.Translated;}
   case 'caiyunapi':{
    const b=await json(await fetcher('https://api.interpreter.caiyunai.com/v1/translator',{...opt,method:'POST',headers:{'Content-Type':'application/json','x-authorization':'token '+apiKey},body:JSON.stringify({source:[text],trans_type:en?'ja2en':'ja2zh',request_id:'tome',detect:true})}),'彩云小译');
-   return b?.target?.[0];}
+   return singleResult(b?.target);}
   case 'xiaoniu':{
    const b=await json(await fetcher('https://api.niutrans.com/NiuTransServer/translation',{...opt,method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:form({from:'ja',to:en?'en':'zh',apikey:apiKey,src_text:text})}),'小牛翻译');
    if(b.error_code)throw Error('小牛翻译：'+(b.error_msg||b.error_code));return b.tgt_text;}
   case 'googleapi':{
    const b=await json(await fetcher('https://translation.googleapis.com/language/translate/v2?key='+encodeURIComponent(apiKey),{...opt,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:text,source:'ja',target:en?'en':'zh-CN',format:'text'})}),'Google Cloud 翻译');
-   return b?.data?.translations?.[0]?.translatedText;}
+   return singleResult(b?.data?.translations)?.translatedText;}
   case 'yandexapi':{
    const b=await json(await fetcher('https://translate.api.cloud.yandex.net/translate/v2/translate',{...opt,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Api-Key '+apiKey},body:JSON.stringify({sourceLanguageCode:'ja',targetLanguageCode:en?'en':'zh',texts:[text]})}),'Yandex 翻译');
    return b?.translations?.[0]?.text;}
  }
  throw Error('未知翻译引擎');
 }
-module.exports={ENGINES,MODELS,modelsFor,GROUPS,SAKURA_SYSTEM,machineTranslate,splitPair,supportsTranslationTarget};
+module.exports={ENGINES,MODELS,modelsFor,GROUPS,SAKURA_SYSTEM,SAKURA_PROMPT,GALTRANSL_SYSTEM,GALTRANSL_PROMPT,machineTranslate,splitPair,supportsTranslationTarget};

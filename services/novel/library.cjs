@@ -7,6 +7,10 @@ const crypto = require('node:crypto');
 const txt = require('./parse-txt.cjs');
 const epub = require('./parse-epub.cjs');
 const { isbnOf } = require('./identity.cjs');
+const editions = require('./editions.cjs');
+const storage = require('./source/storage.cjs');
+const classification = require('./classification.cjs');
+const pictures = require('./picture-pages.cjs');
 
 const MAX_FILE = 64 * 1024 * 1024;
 const MAX_PDF = 256 * 1024 * 1024;
@@ -14,8 +18,8 @@ const PDF_RANGE = 512 * 1024;
 const COVER_MAX = 600 * 1024;
 const TEXT_EXT = new Set(['.txt', '.md']);
 const PACK_EXT = new Set(['.epub', '.zip']);
-const kindOf = ext => ext === '.pdf' ? 'pdf' : PACK_EXT.has(ext) ? 'epub' : TEXT_EXT.has(ext) ? 'txt' : '';
-const limitOf = ext => ext === '.pdf' ? MAX_PDF : MAX_FILE;
+const kindOf = ext => ext === '.cbz' ? 'comic' : ext === '.pdf' ? 'pdf' : PACK_EXT.has(ext) ? 'epub' : TEXT_EXT.has(ext) ? 'txt' : '';
+const limitOf = ext => ['.cbz', '.zip', '.pdf'].includes(ext) ? MAX_PDF : MAX_FILE;
 const IMAGE_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 const sha1 = buffer => crypto.createHash('sha1').update(buffer).digest('hex');
@@ -70,7 +74,12 @@ function coverDataUrl(root, id, name) {
     if (!stat.isFile() || stat.size > COVER_MAX) return '';
     const mime = IMAGE_MIME[path.extname(file).toLowerCase()];
     if (!mime) return '';
-    return 'data:' + mime + ';base64,' + fs.readFileSync(file).toString('base64');
+    const bytes = fs.readFileSync(file);
+    /* 近乎空白的图不是封面（online.cjs 的 blankCover，#1776）。那条规则原先只在下一轮联网补全时把存下的空白图作废，
+       补全没再跑的书一直显示一张白封面（v1.4.29 实测的「走れメロス」）；在读封面的地方也认它，书架立刻用程序封面。
+       这里才 require：online.cjs 自己依赖本文件。 */
+    if (require('./online.cjs').blankCover(bytes)) return '';
+    return 'data:' + mime + ';base64,' + bytes.toString('base64');
   } catch {
     return '';
   }
@@ -78,7 +87,8 @@ function coverDataUrl(root, id, name) {
 
 const onlineFiles = new Map([
   ['bangumi', 'online-info.json'], ['ndl', 'online-ndl.json'], ['openlibrary', 'online-openlibrary.json'],
-  ['moegirl', 'online-moegirl.json'], ['shlibrary', 'online-shlibrary.json']
+  ['moegirl', 'online-moegirl.json'], ['shlibrary', 'online-shlibrary.json'], ['anilist', 'online-anilist.json'], ['ndc', 'online-ndc.json'],
+  ['douban', 'online-douban.json'], ['bilibili-manga', 'online-bilibili-manga.json'], ['weread', 'online-weread.json']
 ]);
 const onlineFile = (root, id, provider) => path.join(cacheRoot(root, id), onlineFiles.get(provider));
 const linkedCover = (root, id, name) => /^online-cover-[a-f\d]{12}\.(?:jpe?g|png|webp|gif)$/.test(String(name))
@@ -101,25 +111,38 @@ function lookupState(root, id, value) {
   catch { return null; }
 }
 
+function cacheOnlineCover(root, id, bytes) {
+  const ext = imageExt(bytes);
+  if (!ext || bytes.length > COVER_MAX) throw Error('NOVEL_ONLINE_COVER');
+  const name = 'online-cover-' + sha1(bytes).slice(0, 12) + ext;
+  const folder = assetRoot(root, id);
+  fs.mkdirSync(folder, { recursive: true });
+  const file = path.join(folder, name);
+  if (!fs.existsSync(file)) {
+    const temp = file + '.' + process.pid + '.tmp';
+    fs.writeFileSync(temp, bytes);
+    fs.renameSync(temp, file);
+  }
+  return name;
+}
+
+function canFetchCover(book) {
+  return !book.cover && (book.source !== 'local' || path.extname(book.local_path || '').toLowerCase() === '.epub');
+}
+
+function bookCover(root, row, online = readOnlineInfo(root, row.id), state = lookupState(root, row.id)) {
+  return linkedCover(root, row.id, online?.coverFile) || coverDataUrl(root, row.id, row.cover) ||
+    linkedCover(root, row.id, state?.cover?.file);
+}
+
 function setOnlineInfo(db, root, id, online, bytes, provider = 'bangumi') {
   if (!onlineFiles.has(provider)) throw Error('NOVEL_ONLINE_PROVIDER');
   if (!/^novel-[a-f\d]{16}$/.test(String(id))) throw Error('NOVEL_NOT_FOUND');
-  const row = db.prepare("SELECT cover FROM novels WHERE status='active' AND id=?").get(id);
+  const row = db.prepare("SELECT id, cover FROM novels WHERE status='active' AND id=?").get(id);
   if (!row) throw Error('NOVEL_NOT_FOUND');
   if (online) {
     if (bytes) {
-      const ext = imageExt(bytes);
-      if (!ext || bytes.length > COVER_MAX) throw Error('NOVEL_ONLINE_COVER');
-      const name = 'online-cover-' + sha1(bytes).slice(0, 12) + ext;
-      const folder = assetRoot(root, id);
-      fs.mkdirSync(folder, { recursive: true });
-      const file = path.join(folder, name);
-      if (!fs.existsSync(file)) {
-        const temp = file + '.' + process.pid + '.tmp';
-        fs.writeFileSync(temp, bytes);
-        fs.renameSync(temp, file);
-      }
-      online = { ...online, coverFile: name };
+      online = { ...online, coverFile: cacheOnlineCover(root, id, bytes) };
     }
     writeJson(onlineFile(root, id, provider), online);
   } else {
@@ -128,7 +151,7 @@ function setOnlineInfo(db, root, id, online, bytes, provider = 'bangumi') {
   }
   const localCover = coverDataUrl(root, id, row.cover);
   const coverRecord = provider === 'bangumi' ? online : readOnlineInfo(root, id);
-  return { provider, online, cover: linkedCover(root, id, coverRecord?.coverFile) || localCover, hasLocalCover: Boolean(localCover) };
+  return { provider, online, cover: bookCover(root, row, coverRecord), hasLocalCover: Boolean(localCover) };
 }
 
 /* ---------------- 导入 ---------------- */
@@ -141,11 +164,18 @@ async function parseFile(file, bytes) {
     const title = path.basename(file, ext);
     return { title, language: /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(title) ? 'ja' : 'und', chapters: [] };
   }
+  if (ext === '.cbz' || ext === '.zip') {
+    const comic = await pictures.archiveBook(file, bytes);
+    if (comic) return comic;
+  }
   if (PACK_EXT.has(ext)) {
     const book = await epub.readEpub(file);
     return {
       title: book.title,
       isbn: book.isbn,
+      sourceIsbn: book.sourceIsbn,
+      aliases: book.aliases,
+      series: book.series,
       author: book.author,
       intro: book.intro,
       language: book.language,
@@ -154,6 +184,7 @@ async function parseFile(file, bytes) {
       chapters: book.chapters.map(chapter => ({
         title: chapter.title,
         paragraphs: chapter.paragraphs,
+        ruby: chapter.ruby,
         images: chapter.images || []
       }))
     };
@@ -177,8 +208,7 @@ async function parseFile(file, bytes) {
   };
 }
 
-function insertBook(db, root, file, book, hash, bytes, owned) {
-  const id = 'novel-' + hash.slice(0, 16);
+function insertBook(db, root, file, book, hash, bytes, downloadDirectory, { id = 'novel-' + hash.slice(0, 16), preview = false, acquired = false, restore = false } = {}) {
   const ext = path.extname(file).toLowerCase();
   const createdAt = now();
   let chars = 0;
@@ -212,11 +242,18 @@ function insertBook(db, root, file, book, hash, bytes, owned) {
 
   const folder = cacheRoot(root, id);
   fs.mkdirSync(folder, { recursive: true });
+  let pictureMeta;
+  if (book.format === 'comic') {
+    const pageIndex = pictures.listVersion(book.pages);
+    writeJson(pictures.indexFile(root, id, pageIndex), book.pages);
+    pictureMeta = { format: 'comic', directory: book.directory, pageIndex, pageCount: book.pages.length };
+  }
   book.chapters.forEach((chapter, index) => {
     writeJson(path.join(folder, index + '.json'), {
       version: 1,
       title: chapter.title,
       paragraphs: chapter.paragraphs,
+      ruby: chapter.ruby,
       images: (chapter.images || []).map(img => ({ after: img.after, file: nameByHref.get(img.href) })).filter(img => img.file)
     });
   });
@@ -231,33 +268,143 @@ function insertBook(db, root, file, book, hash, bytes, owned) {
     return a;
   })();
   let sourcePath = file;
-  if (ext === '.pdf' || owned) {
+  if (downloadDirectory) {
+    sourcePath = storage.saveBook(downloadDirectory, file, bytes);
+  } else if (preview || ext === '.pdf' || (book.format === 'comic' && !book.directory)) {
     const directory = assetRoot(root, id);
     fs.mkdirSync(directory, { recursive: true });
-    sourcePath = path.join(directory, ext === '.pdf' ? 'document.pdf' : 'source' + ext);
+    sourcePath = path.join(directory, book.format === 'comic' ? 'volume.cbz' : 'document' + ext);
     fs.writeFileSync(sourcePath, bytes);
   }
-  db.prepare(`INSERT INTO novels
-    (id,source,remote_id,title,author,cover,intro,category,languages,word_count,chapter_count,status,local_path,content_hash,added_at,last_opened_at,original)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    id, 'local', '', book.title, authorValue, coverName, book.intro || '', '',
-    language, chars, book.chapters.length, 'active', sourcePath, hash, createdAt, null,
-    JSON.stringify({ ext, encoding: book.encoding || '', isbn: book.isbn || '' })
-  );
-  const insertChapter = db.prepare('INSERT OR REPLACE INTO novel_chapters (novel_id,idx,title,chars,cached_at) VALUES (?,?,?,?,?)');
-  book.chapters.forEach((chapter, index) => insertChapter.run(id, index, chapter.title, chapter.chars, createdAt));
-  return { id, title: book.title, chapters: book.chapters.length, chars, cover: coverName, language };
+  try {
+    db.exec('SAVEPOINT novel_insert');
+    db.prepare(`INSERT INTO novels
+      (id,source,remote_id,title,author,cover,intro,category,languages,word_count,chapter_count,status,local_path,content_hash,added_at,last_opened_at,original)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET source=excluded.source,title=excluded.title,author=excluded.author,cover=excluded.cover,intro=excluded.intro,
+        languages=excluded.languages,word_count=excluded.word_count,chapter_count=excluded.chapter_count,local_path=excluded.local_path,
+        content_hash=excluded.content_hash,original=excluded.original WHERE novels.source='hosted-preview' OR novels.id=?`).run(
+      id, preview ? 'hosted-preview' : acquired ? 'hosted' : 'local', '', book.title, authorValue, coverName, book.intro || '', '',
+      language, chars, book.chapters.length, 'active', sourcePath, hash, createdAt, null,
+      JSON.stringify({ ext, ...pictureMeta, encoding: book.encoding || '', isbn: book.isbn || '', sourceIsbn: book.sourceIsbn || '', aliases: book.aliases || [], series: book.series || null, originalTitle: book.originalTitle || '' }),
+      restore ? id : null
+    );
+    if (restore) db.prepare('DELETE FROM novel_chapters WHERE novel_id=? AND idx>=?').run(id, book.chapters.length);
+    const insertChapter = db.prepare('INSERT OR REPLACE INTO novel_chapters (novel_id,idx,title,chars,cached_at) VALUES (?,?,?,?,?)');
+    book.chapters.forEach((chapter, index) => insertChapter.run(id, index, chapter.title, chapter.chars, createdAt));
+    db.exec('RELEASE novel_insert');
+  } catch (error) {
+    try { db.exec('ROLLBACK TO novel_insert; RELEASE novel_insert'); } catch { /* Preserve the insertion error. */ }
+    if (downloadDirectory) storage.discard(sourcePath);
+    throw error;
+  }
+  return { id, title: book.title, chapters: book.chapters.length, chars, cover: coverName, language, localPath: sourcePath };
 }
 
-async function importFiles(root, db, paths, { owned = false, onProgress } = {}) {
+/* ---------------- 网文进书架 ----------------
+   书源上的连载没有本机文件：一行 novels（source 记书源、remote_id 记作品号）加目录，正文在阅读时向书源取。
+   书号沿用 novel-<16 位十六进制>，封面、书目资料、分类、进度、移出书架都走本地书同一套。 */
+function formatOf(row) {
+  if (row.source && !['local', 'hosted', 'hosted-preview'].includes(row.source)) return 'web';
+  return pictures.localFormat(row) || kindOf(path.extname(row.local_path || '').toLowerCase());
+}
+const remoteBookId = (source, remoteId) => 'novel-' + sha1(source + ':' + remoteId).slice(0, 16);
+
+function remoteBook(db, source, remoteId) {
+  return db.prepare("SELECT id FROM novels WHERE source=? AND remote_id=? AND status='active'").get(String(source), String(remoteId))?.id || '';
+}
+
+function writeRemoteChapters(db, id, chapters) {
+  const at = now();
+  db.prepare('DELETE FROM novel_chapters WHERE novel_id=?').run(id);
+  const insert = db.prepare('INSERT INTO novel_chapters (novel_id,idx,title,chars,cached_at) VALUES (?,?,?,0,?)');
+  chapters.forEach((chapter, index) => insert.run(id, index, chapter.title, at));
+  db.prepare('UPDATE novels SET chapter_count=? WHERE id=?').run(chapters.length, id);
+}
+
+function addRemote(db, work) {
+  const existing = remoteBook(db, work.source, work.id);
+  if (existing) return existing;
+  const id = remoteBookId(work.source, work.id);
+  db.exec('SAVEPOINT novel_remote');
+  try {
+    db.prepare(`INSERT INTO novels (id,source,remote_id,title,author,intro,languages,chapter_count,status,added_at,original)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(id, work.source, work.id, work.title, work.author || '', work.intro || '', work.language,
+      work.chapters.length, 'active', now(), JSON.stringify({ url: work.url }));
+    writeRemoteChapters(db, id, work.chapters);
+    db.exec('RELEASE novel_remote');
+  } catch (error) {
+    db.exec('ROLLBACK TO novel_remote; RELEASE novel_remote');
+    throw error;
+  }
+  return id;
+}
+
+/* 连载会更新：已在书架的作品，每次读到书源的目录就把话数和章名跟上。 */
+function syncRemote(db, source, work) {
+  const id = remoteBook(db, source, work.id);
+  if (id) writeRemoteChapters(db, id, work.chapters);
+  return id;
+}
+
+function applyDownloadMetadata(book, candidates, ext, bound) {
+  if (!candidates?.length) return;
+  const declared = editions.languageOf(book);
+  const title = editions.label(book.title);
+  const select = item => {
+    const siteTitle = editions.label(item.title);
+    const language = editions.languageOf(item);
+    if (declared && declared !== 'und' && language && declared !== language) return false;
+    if (title.volume !== siteTitle.volume || title.part !== siteTitle.part || title.compound !== siteTitle.compound) return false;
+    if (book.isbn && editions.identifiers(item.isbn).includes(book.isbn)) return true;
+    if (title.full !== siteTitle.full) return false;
+    return !book.author || !item.author || book.author.normalize('NFKC').replace(/\s/g, '') === item.author.normalize('NFKC').replace(/\s/g, '');
+  };
+  const catalogTitle = bound && (ext === '.pdf' || book.format === 'comic');
+  const matches = catalogTitle ? candidates : candidates.filter(select);
+  if (matches.length !== 1) return;
+  const trusted = matches[0];
+  if (catalogTitle) book.title = trusted.title;
+  book.author ||= trusted.author;
+  book.language = declared && declared !== 'und' ? book.language : editions.languageOf(trusted) || book.language;
+  book.isbn ||= editions.identifiers(trusted.isbn).find(isbn =>
+    editions.languageOf(trusted) === 'ja' ? isbn.startsWith('9784') : !isbn.startsWith('9784')) || isbnOf(trusted.isbn);
+  book.aliases = [...new Set([...(book.aliases || []), trusted.alternate, ...(trusted.aliases || [])].filter(Boolean))].slice(0, 16);
+  const knownOriginal = trusted.originalTitle || (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(trusted.alternate || '') ? trusted.alternate : '');
+  if (knownOriginal) book.originalTitle = knownOriginal;
+}
+
+function existingFile(file) {
+  try { return path.isAbsolute(file) && fs.statSync(file).isFile(); }
+  catch { return false; }
+}
+
+async function importFiles(root, db, paths, { downloadDirectory, onProgress, catalogue, boundCatalogue = false, hosted } = {}) {
   const seen = new Set();
   const result = { imported: [], skipped: [], failed: [] };
-  for (const file of (Array.isArray(paths) ? paths : []).slice(0, 200)) {
+  for (const file of (Array.isArray(paths) ? paths : [])) {
     const target = String(file || '').trim();
     if (!target || seen.has(target)) continue;
     seen.add(target);
     let stat;
     try { stat = fs.statSync(target); } catch { result.failed.push({ path: target, error: 'NOVEL_NOT_FOUND' }); continue; }
+    if (stat.isDirectory()) {
+      try {
+        const { hash, book } = await pictures.folderBook(target);
+        const row = db.prepare('SELECT id,title,original FROM novels WHERE content_hash=?').get(hash);
+        if (row) {
+          const meta = JSON.parse(row.original);
+          const pageIndex = pictures.listVersion(book.pages);
+          if (meta.pageIndex !== pageIndex) {
+            writeJson(pictures.indexFile(root, row.id, pageIndex), book.pages);
+            db.prepare('UPDATE novels SET original=? WHERE id=?').run(JSON.stringify({ ...meta, pageIndex, pageCount: book.pages.length }), row.id);
+            if (meta.pageIndex) storage.discard(pictures.indexFile(root, row.id, meta.pageIndex));
+            result.imported.push({ id: row.id, title: row.title, path: target });
+          } else result.skipped.push({ id: row.id, path: target, reason: 'DUPLICATE' });
+        } else result.imported.push({ ...insertBook(db, root, target, book, hash), path: target });
+      } catch (err) { result.failed.push({ path: target, error: err.message === 'NOVEL_EMPTY' ? err.message : 'NOVEL_PARSE_FAILED' }); }
+      continue;
+    }
     if (!stat.isFile()) { result.failed.push({ path: target, error: 'NOVEL_NOT_FILE' }); continue; }
     const ext = path.extname(target).toLowerCase();
     if (!kindOf(ext)) { result.failed.push({ path: target, error: 'NOVEL_UNSUPPORTED' }); continue; }
@@ -267,46 +414,35 @@ async function importFiles(root, db, paths, { owned = false, onProgress } = {}) 
       const bytes = await fs.promises.readFile(target);
       if (bytes.length > limitOf(ext)) throw Error('NOVEL_FILE_TOO_LARGE');
       const hash = sha1(bytes);
-      const existing = () => db.prepare('SELECT id,title FROM novels WHERE content_hash=?').get(hash);
+      // A replacement belongs to the original shelf entry, even if another book now has the same bytes.
+      const restoreId = hosted?.restore ? hosted.id : null;
+      const existing = () => {
+        const row = db.prepare("SELECT id,title,source,local_path AS localPath FROM novels WHERE content_hash=? AND (? IS NULL OR id=?) ORDER BY source='local' DESC").get(hash, restoreId, restoreId);
+        if (row?.source === 'hosted-preview' && !hosted?.preview) return null;
+        if (!row || (!downloadDirectory && !hosted) || existingFile(row.localPath)) return row;
+        if (!downloadDirectory) return null;
+        const sourcePath = storage.saveBook(downloadDirectory, target, bytes);
+        try { db.prepare('UPDATE novels SET local_path=? WHERE id=?').run(sourcePath, row.id); }
+        catch (error) { storage.discard(sourcePath); throw error; }
+        return { ...row, localPath: sourcePath };
+      };
       const duplicate = existing();
       if (duplicate) { result.skipped.push({ path: target, ...duplicate, reason: 'DUPLICATE' }); continue; }
       onProgress?.('parse');
       const book = await parseFile(target, bytes);
-      if (ext !== '.pdf' && !book.chapters.length) throw Error('NOVEL_EMPTY');
+      if (downloadDirectory || hosted) applyDownloadMetadata(book, catalogue, ext, boundCatalogue);
+      if (ext !== '.pdf' && book.format !== 'comic' && !book.chapters.length) throw Error('NOVEL_EMPTY');
       const concurrent = existing();
       if (concurrent) { result.skipped.push({ path: target, ...concurrent, reason: 'DUPLICATE' }); continue; }
       onProgress?.('save');
-      const summary = insertBook(db, root, target, book, hash, bytes, owned);
+      const prior = db.prepare("SELECT id FROM novels WHERE content_hash=? AND source='hosted-preview'").get(hash);
+      const summary = insertBook(db, root, target, book, hash, bytes, downloadDirectory, { ...hosted, acquired: Boolean(hosted), id: restoreId || prior?.id || hosted?.id });
       result.imported.push({ ...summary, path: target });
     } catch (error) {
       result.failed.push({ path: target, error: /^[A-Z_]+$/.test(error?.message || '') ? error.message : 'NOVEL_PARSE_FAILED' });
     }
   }
   return result;
-}
-
-/* ---------------- 扫描 ---------------- */
-
-function scanFolder(folder, { depth = 2, limit = 400 } = {}) {
-  const files = [];
-  const walk = (dir, level) => {
-    if (level > depth || files.length >= limit) return;
-    let items = [];
-    try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const item of items) {
-      if (files.length >= limit) return;
-      const full = path.join(dir, item.name);
-      if (item.isDirectory()) { walk(full, level + 1); continue; }
-      const ext = path.extname(item.name).toLowerCase();
-      const kind = kindOf(ext);
-      if (!kind) continue;
-      let size = 0;
-      try { size = fs.statSync(full).size; } catch { continue; }
-      files.push({ path: full, name: item.name, size, kind });
-    }
-  };
-  walk(String(folder || ''), 0);
-  return files;
 }
 
 /* ---------------- 读取 ---------------- */
@@ -317,25 +453,95 @@ function progressOf(db, id) {
   return { chapterIdx: row.chapter_idx, charOffset: row.char_offset, page: row.page, percent: row.percent, updatedAt: row.updated_at };
 }
 
+function editionRecords(db, root, rows) {
+  const headings = db.prepare('SELECT title,chars FROM novel_chapters WHERE novel_id=?');
+  return rows.map(row => {
+    let meta;
+    try { meta = JSON.parse(row.original || '{}'); } catch { meta = {}; }
+    const online = readOnlineInfo(root, row.id);
+    const aliases = [...(Array.isArray(meta?.aliases) ? meta.aliases : [])];
+    let author = row.author;
+    let originalTitle = meta?.originalTitle;
+    if (online && online.title) {
+      const a = editions.label(row.title);
+      const published = [online.title, online.alternate].filter(Boolean).map(editions.label);
+      const confirmed = published.some(entry => entry.key === a.key &&
+        (entry.volume == null || entry.volume === a.volume) && entry.part === a.part);
+      if (confirmed) {
+        aliases.push(online.title, online.alternate, ...(Array.isArray(online.aliases) ? online.aliases : []));
+        author ||= online.author;
+        if (!originalTitle && online.title && (editions.languageOf(row) === 'ja' || online.alternate)) originalTitle = online.title;
+      }
+    }
+    const inferred = editions.titleFromChapters(row.title, () => headings.all(row.id));
+    return { id: row.id, title: inferred?.title || row.title, author, languages: row.languages,
+      declaredTitle: inferred ? row.title : undefined, seriesName: inferred?.seriesName, seriesVolume: inferred?.seriesVolume,
+      source: row.source, format: formatOf(row), aliases, originalTitle, alternate: originalTitle, series: meta?.series,
+      isbn: meta?.isbn, sourceIsbn: meta?.sourceIsbn, hash: row.content_hash };
+  });
+}
+
+function searchEditionRecords(db, root) {
+  const rows = db.prepare("SELECT id,title,author,source,languages,local_path,original,content_hash FROM novels WHERE status='active' AND source!='hosted-preview'").all();
+  return editionRecords(db, root, rows);
+}
+
+function editionGroups(db, root) {
+  return editions.groups(searchEditionRecords(db, root));
+}
+
+function editionsFor(db, root, id) {
+  return editionGroups(db, root).find(group => group.some(book => book.id === id)) || [];
+}
+
+function versionCover(db, root, row, cover, versions) {
+  if (cover || editions.languageOf(row) !== 'ja') return cover;
+  const paired = (versions ?? editionsFor(db, root, row.id)).filter(version => editions.languageOf(version) === 'zh');
+  if (!paired.length) return '';
+  const findBook = db.prepare("SELECT id,cover FROM novels WHERE id=? AND status='active'");
+  for (const version of paired) {
+    const book = findBook.get(version.id);
+    const art = book && bookCover(root, book);
+    if (art) return art;
+  }
+  return '';
+}
+
+function historyCover(db, root, id) {
+  const book = db.prepare("SELECT id,cover,languages FROM novels WHERE id=? AND status='active'").get(id);
+  return book ? versionCover(db, root, book, coverDataUrl(root, id, book.cover) || bookCover(root, book)) : '';
+}
+
+function editionSummary({ id, title, languages, format, source }) {
+  return { id, title, languages, format, ...(source === 'hosted' ? { source } : {}) };
+}
+
 function shelf(db, root) {
   const rows = db.prepare(`SELECT n.*, (SELECT COUNT(*) FROM novel_chapters c WHERE c.novel_id=n.id) chapters
-    FROM novels n WHERE n.status='active' ORDER BY COALESCE(n.last_opened_at,n.added_at) DESC, n.title`).all();
-  const books = rows.map(row => {
+    FROM novels n WHERE n.status='active' AND n.source!='hosted-preview' ORDER BY COALESCE(n.last_opened_at,n.added_at) DESC, n.title`).all();
+  const classes = classification.forBooks(db, root, rows);
+  const items = rows.map(row => {
     const progress = progressOf(db, row.id);
     const online = readOnlineInfo(root, row.id);
+    const state = lookupState(root, row.id);
     return {
       id: row.id,
       title: row.title,
       author: row.author,
       category: row.category,
+      classification: classes.get(row.id),
       languages: row.languages,
-      format: kindOf(path.extname(row.local_path || '').toLowerCase()),
+      format: formatOf(row),
+      ...(row.remote_id ? { remoteId: row.remote_id } : {}),
       chapterCount: row.chapters,
       chars: row.word_count,
       source: row.source,
       addedAt: row.added_at,
       lastOpenedAt: row.last_opened_at,
-      cover: linkedCover(root, row.id, online?.coverFile) || coverDataUrl(root, row.id, row.cover),
+      cover: bookCover(root, row, online, state),
+      ...(!row.cover && !online?.coverFile && state?.cover?.edition ? { coverCredit: state.cover.edition.credit } : {}),
+      coverPending: state?.cover?.status === 'pending',
+      editionPending: state?.sources?.bangumi?.status === 'pending',
       progress: progress ? {
         chapterIdx: progress.chapterIdx,
         percent: Math.max(0, Math.min(1, progress.percent || 0)),
@@ -343,14 +549,32 @@ function shelf(db, root) {
       } : null
     };
   });
+  const byId = new Map(items.map(book => [book.id, book]));
+  const records = editionRecords(db, root, rows);
+  const books = editions.groups(records).map(([first, ...others]) => {
+    const book = byId.get(first.id);
+    const displayTitle = editions.canonicalTitle(first);
+    const bookNames = [...first.aliases, first.title, ...others.flatMap(item => [item.title, ...item.aliases])];
+    /* 文件里没写作者（PDF 常见）：用已经核对过是同一本书的书目上的作者（editionRecords），不显示「作者未知」 */
+    const author = book.author || first.author || '';
+    if (!others.length) return { ...book, author, title: displayTitle, aliases: [...new Set(bookNames)] };
+    const versions = others.map(item => byId.get(item.id));
+    const pairedCover = editions.languageOf(first) === 'ja'
+      ? versions.find(version => editions.languageOf(version) === 'zh' && version.cover) : null;
+    /* 一张书卡合并了几个语言版本时，各版本的分类都带上：在哪个版本上手动改了分类，书架都能按它筛到。 */
+    return { ...book, author, cover: book.cover || pairedCover?.cover || '', ...(!book.cover && pairedCover?.coverCredit ? { coverCredit: pairedCover.coverCredit } : {}), title: displayTitle, aliases: [...new Set(bookNames)], editions: [first, ...others].map(editionSummary),
+      classifications: [first, ...others].map(item => classes.get(item.id)),
+      editionPending: book.editionPending || versions.some(version => version.editionPending) };
+  });
+  const collections = editions.collections(books, new Map(records.map(record => [record.id, record])));
   const totals = books.reduce((sum, book) => ({ books: sum.books + 1, chapters: sum.chapters + book.chapterCount, chars: sum.chars + book.chars }), { books: 0, chapters: 0, chars: 0 });
-  return { books, totals };
+  return { books, collections, totals, categoryLabels: classification.labels };
 }
 
 function onlineDetails(root, id) {
   return {
     online: readOnlineInfo(root, id),
-    onlineSources: Object.fromEntries([...onlineFiles.keys()].filter(key => key !== 'bangumi')
+    onlineSources: Object.fromEntries([...onlineFiles.keys()].filter(key => !['bangumi', 'anilist', 'ndc'].includes(key))
       .map(key => [key, readOnlineInfo(root, id, key)])),
     onlineLookup: lookupState(root, id)
   };
@@ -362,31 +586,48 @@ function detail(db, root, id) {
   const chapters = db.prepare('SELECT idx,title,chars FROM novel_chapters WHERE novel_id=? ORDER BY idx').all(row.id);
   const online = onlineDetails(root, row.id);
   const localCover = coverDataUrl(root, row.id, row.cover);
+  const versions = editionsFor(db, root, row.id);
+  const displayTitle = versions.length ? editions.canonicalTitle(versions[0]) : editions.label(row.title).title;
+  const edition = versions.find(item => item.id === row.id);
+  const localInfo = { title: edition?.title || row.title, isbn: edition?.isbn, alternate: edition?.originalTitle,
+    author: row.author, summary: row.intro, volume: editions.label(edition?.title || row.title).volume };
   return {
     book: {
       id: row.id,
-      title: row.title,
-      author: row.author,
+      title: displayTitle,
+      author: row.author || edition?.author || '',
       intro: row.intro,
+      localInfo,
       languages: row.languages,
-      format: kindOf(path.extname(row.local_path || '').toLowerCase()),
+      format: formatOf(row),
+      ...(row.remote_id ? { remoteId: row.remote_id } : {}),
       chars: row.word_count,
       chapterCount: row.chapter_count,
-      localPath: row.local_path,
-      cover: linkedCover(root, row.id, online.online?.coverFile) || localCover,
+      localPath: row.source === 'hosted-preview' ? '' : row.local_path,
+      source: row.source,
+      cover: versionCover(db, root, row, bookCover(root, row, online.online, online.onlineLookup), versions),
       hasLocalCover: Boolean(localCover),
+      classification: classification.forBooks(db, root, [row]).get(row.id),
+      categoryLabels: classification.labels,
+      catalog: classification.facts({ anilist: readOnlineInfo(root, row.id, 'anilist'), bangumi: online.online }),
       ...online,
       addedAt: row.added_at
     },
     chapters: chapters.map(chapter => ({ idx: chapter.idx, title: chapter.title, chars: chapter.chars })),
-    progress: progressOf(db, row.id)
+    editions: versions.map(editionSummary),
+    progress: progressOf(db, row.id),
+    seconds: readingSeconds(db, row.id)
   };
+}
+
+function readingSeconds(db, id) {
+  return db.prepare('SELECT COALESCE(SUM(seconds), 0) seconds FROM novel_events WHERE novel_id=?').get(id).seconds;
 }
 
 function preview(db, root, id) {
   const row = db.prepare(`SELECT id, cover FROM novels WHERE id=? AND status='active'`).get(id);
   if (!row || !/^novel-[a-f0-9]{16}$/.test(row.id)) throw Error('NOVEL_NOT_FOUND');
-  const { seconds } = db.prepare('SELECT COALESCE(SUM(seconds), 0) seconds FROM novel_events WHERE novel_id=?').get(id);
+  const seconds = readingSeconds(db, id);
   const folder = assetRoot(root, row.id);
   const cover = row.cover && row.cover === path.basename(row.cover) ? row.cover : '';
   let duplicate = '';
@@ -413,7 +654,7 @@ function chapter(db, root, id, index) {
   let payload;
   try { payload = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw Error('NOVEL_CACHE_MISSING'); }
   db.prepare('UPDATE novels SET last_opened_at=? WHERE id=?').run(now(), id);
-  return { idx: Number(index) || 0, title: payload.title || row.title, paragraphs: payload.paragraphs || [], images: payload.images || [] };
+  return { idx: Number(index) || 0, title: payload.title || row.title, paragraphs: payload.paragraphs || [], images: payload.images || [], ruby: payload.ruby };
 }
 
 async function findInBook(db, root, id, request = {}) {
@@ -443,22 +684,49 @@ async function findInBook(db, root, id, request = {}) {
 }
 
 /* 单张插图：读文件回 base64，前端按需取 */
-function image(root, id, name) {
+async function image(root, id, name) {
   if (!/^novel-[a-f0-9]{16}$/.test(id) || !/^img-[a-f0-9]{12}\.(?:jpe?g|png|webp|gif)$/.test(name)) throw Error('NOVEL_IMAGE_NOT_FOUND');
   const file = path.join(assetRoot(root, id), name);
   try {
-    const stat = fs.lstatSync(file);
+    const stat = await fs.promises.lstat(file);
     if (!stat.isFile() || stat.size > 12 * 1024 * 1024) throw Error('NOVEL_IMAGE_NOT_FOUND');
-    return { name, mime: IMAGE_MIME[path.extname(name)], data: fs.readFileSync(file).toString('base64') };
+    const data = await fs.promises.readFile(file, 'base64');
+    return { name, mime: IMAGE_MIME[path.extname(name)], data };
   } catch { throw Error('NOVEL_IMAGE_NOT_FOUND'); }
 }
 
-async function pdfRange(db, root, id, { begin, end }) {
-  if (!/^novel-[a-f0-9]{16}$/.test(id) || !db.prepare("SELECT id FROM novels WHERE id=? AND status='active'").get(id)) {
-    throw Error('NOVEL_NOT_FOUND');
+
+function savePdfCover(db, root, id, data) {
+  if (!/^novel-[a-f\d]{16}$/.test(id)) throw Error('NOVEL_NOT_FOUND');
+  const row = db.prepare("SELECT id, cover, local_path, original FROM novels WHERE id=? AND status='active'").get(id);
+  if (!row || (pictures.localFormat(row) !== 'comic' && path.extname(row.local_path || '').toLowerCase() !== '.pdf')) throw Error('NOVEL_NOT_FOUND');
+  if (row.cover) return { cover: coverDataUrl(root, id, row.cover) };
+  if (typeof data !== 'string' || data.length > Math.ceil(COVER_MAX / 3) * 4 || !/^[a-z\d+/]+={0,2}$/i.test(data)) {
+    throw Error('NOVEL_ONLINE_COVER');
   }
-  const file = path.join(assetRoot(root, id), 'document.pdf');
-  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw Error('NOVEL_NOT_FOUND');
+  const bytes = Buffer.from(data, 'base64');
+  if (imageExt(bytes) !== '.jpg' || bytes.length > COVER_MAX) throw Error('NOVEL_ONLINE_COVER');
+  const cover = cacheOnlineCover(root, id, bytes);
+  db.prepare("UPDATE novels SET cover=? WHERE id=? AND COALESCE(cover,'')=''").run(cover, id);
+  return { cover: coverDataUrl(root, id, cover) };
+}
+
+function sourceFile(db, root, id, pdfOnly = false) {
+  const row = db.prepare("SELECT local_path,original FROM novels WHERE id=? AND status='active'").get(id);
+  const file = row?.local_path || '';
+  const kind = row && (pictures.localFormat(row) || kindOf(path.extname(file).toLowerCase()));
+  if (!pdfOnly && kind === 'comic' && path.isAbsolute(file) && fs.existsSync(file)) return file;
+  if (!kind || (pdfOnly && kind !== 'pdf')) throw Error('NOVEL_NOT_FOUND');
+  if (existingFile(file)) return file;
+  if (kind === 'pdf' && /^novel-[a-f0-9]{16}$/.test(id)) {
+    const legacy = path.join(assetRoot(root, id), 'document.pdf');
+    if (existingFile(legacy)) return legacy;
+  }
+  throw Error('NOVEL_LOCAL_FILE_MISSING');
+}
+
+async function pdfRange(db, root, id, { begin, end }) {
+  const file = sourceFile(db, root, id, true);
   const handle = await fs.promises.open(file, 'r');
   try {
     const { size } = await handle.stat();
@@ -481,6 +749,7 @@ function remove(db, root, id) {
   db.prepare('DELETE FROM novel_progress WHERE novel_id=?').run(row.id);
   db.prepare('DELETE FROM novel_bookmarks WHERE novel_id=?').run(row.id);
   db.prepare('DELETE FROM novel_excerpts WHERE novel_id=?').run(row.id);
+  classification.remove(db, row.id);
   db.prepare('DELETE FROM novels WHERE id=?').run(row.id);
   for (const folder of [cacheRoot(root, row.id), assetRoot(root, row.id)]) {
     try { fs.rmSync(folder, { recursive: true, force: true }); } catch { /* 文件被占用时留到下次 */ }
@@ -572,7 +841,7 @@ function excerpts(db, id) {
     return {
       id: row.id,
       chapterIdx: row.chapter_idx,
-      chapterTitle: titles.get(row.chapter_idx) || '',
+      chapterTitle: titles.get(row.chapter_idx) || row.chapter_title || '',
       text: row.text,
       translation: row.translation,
       word: meta.word || '',
@@ -585,28 +854,34 @@ function excerpts(db, id) {
 }
 
 function addExcerpt(db, id, request = {}) {
-  const novel = db.prepare('SELECT id FROM novels WHERE id=?').get(String(id || ''));
+  const novel = db.prepare('SELECT id,title,local_path,original FROM novels WHERE id=?').get(String(id || ''));
   if (!novel) throw Error('NOVEL_NOT_FOUND');
   const text = String(request.text || '').slice(0, 2000).trim();
   if (!text) throw Error('NOVEL_EXCERPT_EMPTY');
   const chapterIdx = Math.max(0, Number(request.chapterIdx) || 0);
+  const page = Number(request.page);
+  const pageLabel = pictures.localFormat(novel) === 'comic' ? 'p. ' : /\.pdf$/i.test(novel.local_path) ? 'PDF · ' : '';
+  const chapterTitle = pageLabel && Number.isSafeInteger(page) && page >= 1 ? pageLabel + page :
+    db.prepare('SELECT title FROM novel_chapters WHERE novel_id=? AND idx=?').get(id, chapterIdx)?.title || '';
   const translation = String(request.translation || '').slice(0, 2000);
-  const titles = db.prepare('SELECT title FROM novel_chapters WHERE novel_id=? AND idx=?').get(id, chapterIdx);
-  /* 顺手写进「学习 › 句子」：摘录即同步，不需要二级菜单再确认一次 */
-  let sentenceId = null;
+  db.exec('BEGIN IMMEDIATE');
   try {
-    sentenceId = require('../saved-sentences.cjs').save(db, { gameId: null, text, translation, source: 'manual' }).id;
-  } catch { /* 句子保存失败不影响摘录本身 */ }
-  const payload = JSON.stringify({
-    word: String(request.word || '').slice(0, 40),
-    paragraph: Math.max(0, Number(request.paragraph) || 0),
-    start: Number(request.start) || 0,
-    end: Number(request.end) || 0,
-    sentenceId
-  });
-  const info = db.prepare('INSERT INTO novel_excerpts (novel_id,chapter_idx,text,chapter_title,translation,anki_note_id,created_at) VALUES (?,?,?,?,?,?,?)')
-    .run(id, chapterIdx, text, titles?.title || '', translation, payload, now());
-  return { id: Number(info.lastInsertRowid), sentenceId, text, translation, chapterTitle: titles?.title || '' };
+    const { id: sentenceId } = require('../saved-sentences.cjs').save(db, { bookId: novel.id, bookTitle: novel.title, text, translation, source: 'manual' });
+    const payload = JSON.stringify({
+      word: String(request.word || '').slice(0, 40),
+      paragraph: Math.max(0, Number(request.paragraph) || 0),
+      start: Number(request.start) || 0,
+      end: Number(request.end) || 0,
+      sentenceId
+    });
+    const info = db.prepare('INSERT INTO novel_excerpts (novel_id,chapter_idx,text,chapter_title,translation,anki_note_id,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, chapterIdx, text, chapterTitle, translation, payload, now());
+    db.exec('COMMIT');
+    return { id: Number(info.lastInsertRowid), sentenceId, text, translation, chapterTitle };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 /* 补译文：写回摘录，并同步到「学习 › 句子」那条 */
@@ -633,12 +908,16 @@ function removeExcerpt(db, id, excerptId) {
   /* 句子面板里的那条一起删掉，两边保持一致 */
   try {
     const sentenceId = JSON.parse(row?.anki_note_id || '{}').sentenceId;
-    if (sentenceId) require('../saved-sentences.cjs').remove(db, { id: sentenceId });
+    if (sentenceId && !db.prepare(`SELECT 1 FROM novel_excerpts WHERE novel_id=? AND json_valid(anki_note_id)
+      AND json_extract(anki_note_id,'$.sentenceId')=? LIMIT 1`).get(id, sentenceId)) {
+      require('../saved-sentences.cjs').remove(db, { id: sentenceId });
+    }
   } catch { /* 已经不在也不报错 */ }
   return { removed: true };
 }
 module.exports = {
-  importFiles, scanFolder, shelf, detail, preview, chapter, findInBook, remove, getProgress, saveProgress, readOnlineInfo, setOnlineInfo, onlineDetails, lookupState,
+  editionsFor, editionGroups, searchEditionRecords, historyCover,
+  importFiles, addRemote, syncRemote, remoteBook, shelf, detail, preview, chapter, findInBook, remove, getProgress, saveProgress, readOnlineInfo, setOnlineInfo, onlineDetails, lookupState,
   bookmarks, addBookmark, removeBookmark, recordEvent, excerpts, addExcerpt, translateExcerpt, removeExcerpt,
-  coverDataUrl, image, pdfRange, kindOf, limitOf, MAX_FILE
+  coverDataUrl, bookCover, cacheOnlineCover, canFetchCover, imageExt, image, existingFile, sourceFile, pdfRange, savePdfCover, kindOf, limitOf, MAX_FILE
 };

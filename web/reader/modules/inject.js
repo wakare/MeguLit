@@ -4,8 +4,8 @@
     document.addEventListener('DOMContentLoaded', install, { once: true });
     return;
   }
-  if (window.__tomoyoChinese) return;
-  const bridge = window.__tomoyoChinese = { current: '', serial: 0, timer: null };
+  if (window.__megulitChinese) return;
+  const bridge = window.__megulitChinese = { current: '', serial: 0, timer: null };
   let guardTimers = [], guardText = '', sourcePreview = false;
   function resetGuard() { guardText = ''; for (const t of guardTimers) clearTimeout(t); guardTimers = []; }
   bridge.refresh = () => { bridge.cardinalPair?.refresh();bridge.choiceOverlay?.refresh();resetGuard();if(bridge.refreshPageTranslations?.())return;bridge.current = ''; bridge.serial++; clearTimeout(bridge.timer); schedule(); };
@@ -18,10 +18,10 @@
     translationVisible = !!value;
     if (output) output.hidden = !enabled || !translationVisible;
     bridge.serial++;
-    try { window.__tomoyoTranslateRequest(JSON.stringify({ id: bridge.serial, disabled: !translationVisible })); } catch {}
+    try { window.__megulitTranslateRequest(JSON.stringify({ id: bridge.serial, disabled: !translationVisible })); } catch {}
     bridge.refresh();
   };
-  let enabled = localStorage.getItem('tomoyo-chinese-enabled') !== 'false';
+  let enabled = localStorage.getItem('megulit-chinese-enabled') !== 'false';
   bridge.isEnabled = () => enabled;
   bridge.setEnabled = value => {
     const next = !!value;
@@ -29,28 +29,28 @@
     enabled = next;
     bridge.choiceOverlay?.refresh();
     bridge.cardinalPair?.refresh();
-    localStorage.setItem('tomoyo-chinese-enabled', String(enabled));
+    localStorage.setItem('megulit-chinese-enabled', String(enabled));
     resetGuard();
     bridge.current = '';
     bridge.serial++;
     clearTimeout(bridge.timer);
-    try { window.__tomoyoTranslateRequest(JSON.stringify({ id: bridge.serial, disabled: !enabled })); } catch {}
+    try { window.__megulitTranslateRequest(JSON.stringify({ id: bridge.serial, disabled: !enabled })); } catch {}
     if(bridge.refreshPageTranslations?.())return;
     if (output) { output.hidden = !enabled || !translationVisible; setText(enabled && !bridge.quietTranslation ? '等待翻译…' : ''); }
     schedule();
   };
   const style = document.createElement('style');
   style.textContent = `
-    .sentence-window.tomoyo-cn-active { flex-direction:column!important; justify-content:flex-start!important; overflow-y:auto; }
-    .tomoyo-cn-row { width:100%; box-sizing:border-box; margin-top:6px; padding:0; background:transparent; border:0; color:var(--theme-textSecondary,#c6c6d2); font-family:'Microsoft YaHei','Noto Sans SC',sans-serif; font-size:18px; line-height:1.6; flex-shrink:0; }
-    .tomoyo-cn-row { text-align:left!important; align-self:stretch; }
-    .tomoyo-cn-output { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; text-align:left!important; text-align-last:left!important; }
-    body.mini-mode .tomoyo-cn-row { font-size:16px; }
-    [data-tomoyo-transparent], [data-tomoyo-transparent]::before, [data-tomoyo-transparent]::after {
+    .sentence-window.megulit-cn-active { flex-direction:column!important; justify-content:flex-start!important; overflow-y:auto; }
+    .megulit-cn-row { width:100%; box-sizing:border-box; margin-top:6px; padding:0; background:transparent; border:0; color:var(--theme-textSecondary,#c6c6d2); font-family:'Microsoft YaHei','Noto Sans SC',sans-serif; font-size:18px; line-height:1.6; flex-shrink:0; }
+    .megulit-cn-row { text-align:left!important; align-self:stretch; }
+    .megulit-cn-output { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; text-align:left!important; text-align-last:left!important; }
+    body.mini-mode .megulit-cn-row { font-size:16px; }
+    [data-megulit-transparent], [data-megulit-transparent]::before, [data-megulit-transparent]::after {
       background:transparent!important; background-image:none!important; border-color:transparent!important;
       box-shadow:none!important; backdrop-filter:none!important; -webkit-backdrop-filter:none!important;
     }
-    [data-tomoyo-transparent] .sentence-text, [data-tomoyo-transparent] .tomoyo-cn-output { text-shadow:0 1px 3px #000c; }
+    [data-megulit-transparent] .sentence-text, [data-megulit-transparent] .megulit-cn-output { text-shadow:0 1px 3px #000c; }
   `;
   (document.head || document.documentElement).appendChild(style);
   /* 2026-11-19 (BGI: one quotation the game adds to piece by piece, each stage a new line): the translation of a line that
@@ -86,9 +86,9 @@
     output.dataset.state = error ? 'error' : 'ready';
     bridge.cardinalPair?.notify();
     if (output.textContent === text) return;
-    if (animate && window.TomeTypewriter) { const now = [...text]; let from = 0; while (from < was.length && from < now.length && was[from] === now[from]) from++; window.TomeTypewriter.text(output, text, { from }); }
+    if (animate && window.MeguLitTypewriter) { const now = [...text]; let from = 0; while (from < was.length && from < now.length && was[from] === now[from]) from++; window.MeguLitTypewriter.text(output, text, { from }); }
     else {
-      window.TomeTypewriter?.stop(output); delete output.dataset.tomeTyping;
+      window.MeguLitTypewriter?.stop(output); delete output.dataset.megulitTyping;
       const parts=text.split(/(\p{Script=Latin}+)/u);
       output.replaceChildren(...parts.map((part,index)=>{
         if(index%2===0)return part;
@@ -102,14 +102,14 @@
     const nextParent = sentence.closest('.sentence-window');
     if (!nextParent) return false;
     if (parent !== nextParent || !row?.isConnected) {
-      if (output) window.TomeTypewriter?.stop(output);
+      if (output) window.MeguLitTypewriter?.stop(output);
       row?.remove();
       parent = nextParent;
-      parent.classList.add('tomoyo-cn-active');
+      parent.classList.add('megulit-cn-active');
       row = document.createElement('div');
-      row.className = 'tomoyo-cn-row';
+      row.className = 'megulit-cn-row';
       output = document.createElement('div');
-      output.className = 'tomoyo-cn-output';
+      output.className = 'megulit-cn-output';
       output.hidden = !enabled || !translationVisible;
       output.setAttribute('aria-live', 'polite');
       row.append(output);
@@ -123,7 +123,7 @@
      reason (reader-host.log, layoutDiagnostic kind translateSkip) */
   let skipKey = '';
   function skip(reason, text = '') { const k = reason + '|' + text; if (k === skipKey) return; skipKey = k; bridge.lastSkip = { reason, text: String(text).slice(0, 40) };
-    try { window.__tomoyoTranslateRequest(JSON.stringify({ type: 'layoutDiagnostic', kind: 'translateSkip', reason, text: String(text).slice(0, 40) })); } catch {} }
+    try { window.__megulitTranslateRequest(JSON.stringify({ type: 'layoutDiagnostic', kind: 'translateSkip', reason, text: String(text).slice(0, 40) })); } catch {} }
   function read() {
     if (sourcePreview) return;
     if(bridge.pageTranslationActive?.()){skip('page translation active');return;}
@@ -131,9 +131,9 @@
     if (!sentence) {
       skip('no sentence on screen');
       if (bridge.sourceText) { bridge.sourceText = ''; bridge.onSourceText?.(''); }
-      if (output) window.TomeTypewriter?.stop(output);
+      if (output) window.MeguLitTypewriter?.stop(output);
       row?.remove();
-      parent?.classList.remove('tomoyo-cn-active');
+      parent?.classList.remove('megulit-cn-active');
       row = output = parent = null;
       bridge.applyTransparency?.();
       bridge.current = '';
@@ -155,7 +155,7 @@
     bridge.growingId = growing ? id : 0; if (!growing) bridge.growRetries = 0;
     if (!growing) { reserve(text); setText(bridge.quietTranslation ? '' : '翻译中…'); output.dataset.state = 'pending'; }
     try {
-      window.__tomoyoTranslateRequest(JSON.stringify({ id, text, options: bridge.options?.() || {} }));
+      window.__megulitTranslateRequest(JSON.stringify({ id, text, options: bridge.options?.() || {} }));
     } catch {
       setText('翻译组件未连接，请通过中文启动器重新打开 MeguLit', true);
     }
@@ -172,7 +172,7 @@
     if(sentence&&text&&enabled&&translationVisible&&!output?.isConnected&&ensureRow(sentence))reserve(text);
     /* 2026-11-13 (STEINS;GATE: each new line showed the previous line's translation for ~250 ms): the translation is
        requested after a 220 ms debounce, so the old one goes the moment the source line changes */
-    if(output&&text&&text!==bridge.current&&enabled&&translationVisible&&output.dataset.state!=='pending'&&!(output.dataset.state==='ready'&&grown(bridge.current,text))){reserve(text);window.TomeTypewriter?.stop(output);output.replaceChildren();bridge.markTranslationSource(output,null);output.dataset.state='pending';}
+    if(output&&text&&text!==bridge.current&&enabled&&translationVisible&&output.dataset.state!=='pending'&&!(output.dataset.state==='ready'&&grown(bridge.current,text))){reserve(text);window.MeguLitTypewriter?.stop(output);output.replaceChildren();bridge.markTranslationSource(output,null);output.dataset.state='pending';}
     clearTimeout(bridge.timer);
     bridge.timer = setTimeout(read, 220);
   }
@@ -208,7 +208,7 @@
     resetGuard();
     schedule();
   };
-  const guardNote = (what, text) => { try { window.__tomoyoTranslateRequest(JSON.stringify({ type: 'layoutDiagnostic', kind: 'translationGuard', what, text: String(text).slice(0, 40) })); } catch {} };
+  const guardNote = (what, text) => { try { window.__megulitTranslateRequest(JSON.stringify({ type: 'layoutDiagnostic', kind: 'translationGuard', what, text: String(text).slice(0, 40) })); } catch {} };
   const hasTranslation = () => output?.isConnected && output.dataset.state === 'ready' && !!output.textContent.trim() && output.textContent !== '翻译中…' && !bridge.lastTranslationError;
   function guard(text) {
     if (sourcePreview || !text || !enabled || !translationVisible) { resetGuard(); return; }
@@ -216,22 +216,22 @@
     for (const [ms, last] of [[600, false], [1500, false], [3000, true]]) guardTimers.push(setTimeout(() => {
       if (sourcePreview || guardText !== text || !sameLine(bridge.sourceText, text) || hasTranslation()) return;
       guardNote(last ? 'still-missing' : 'retry', text);
-      try { window.__tomoyoTranslateRequest(JSON.stringify({ type: 'translateGuard', text, visibleSerial: bridge.serial })); } catch {}
+      try { window.__megulitTranslateRequest(JSON.stringify({ type: 'translateGuard', text, visibleSerial: bridge.serial })); } catch {}
       if (last && output?.isConnected && (!output.textContent.trim() || output.textContent === '翻译中…')) { output.textContent = '翻译中…'; output.style.opacity = '.45'; output.dataset.state = 'pending'; }
     }, ms));
   }
   bridge.translationGuard = guard;
-  /* the page's earlier lines (.tome-page-tr, hook-reader): each one still empty at 0.6 / 1.5 / 3 s after it was first seen is asked by its text */
+  /* the page's earlier lines (.megulit-page-tr, hook-reader): each one still empty at 0.6 / 1.5 / 3 s after it was first seen is asked by its text */
   const pageSeen = new Map();
   function pageGuard() {
     if (sourcePreview || !enabled || !translationVisible) return; const now = performance.now();
-    for (const tr of document.querySelectorAll('.tome-page-lines .tome-page-tr')) {
-      const jp = [...(tr.parentElement?.querySelectorAll('.tome-page-char') || [])].map(c => c.textContent).join('').trim(); if (!jp) continue;
+    for (const tr of document.querySelectorAll('.megulit-page-lines .megulit-page-tr')) {
+      const jp = [...(tr.parentElement?.querySelectorAll('.megulit-page-char') || [])].map(c => c.textContent).join('').trim(); if (!jp) continue;
       if (tr.textContent.trim()) { pageSeen.delete(jp); continue; }
       let s = pageSeen.get(jp); if (!s) { s = { at: now, step: 0 }; pageSeen.set(jp, s); if (pageSeen.size > 200) pageSeen.delete(pageSeen.keys().next().value); }
       const due = [600, 1500, 3000][s.step]; if (due == null || now - s.at < due) continue; s.step++;
       guardNote(s.step === 3 ? 'still-missing page' : 'retry page', jp);
-      try { window.__tomoyoTranslateRequest(JSON.stringify({ type: 'translateGuard', text: jp })); } catch {}
+      try { window.__megulitTranslateRequest(JSON.stringify({ type: 'translateGuard', text: jp })); } catch {}
     }
   }
   /* 2026-11-21: a page line was first seen at the next 300 ms scan, so its 600 ms check came at 0.9 to 1.2 s; the scan is every 100 ms and also runs when a line is shown */
@@ -243,7 +243,7 @@
     if (!bridge.acceptTranslationTarget(context)) return;
     if (!enabled || !translationVisible || !String(text || '').trim()) return;
     const shown = bridge.sourceText || bridge.current;
-    if (!sameLine(shown, source)) { window.__tomoyoChinese?.pageTranslationFill?.(source, text); return; }
+    if (!sameLine(shown, source)) { window.__megulitChinese?.pageTranslationFill?.(source, text); return; }
     if (!output?.isConnected) { const s = document.querySelector('.sentence-window .sentence-text:not(.megulit-old-line)'); if (!s || !ensureRow(s)) return; }
     const mine = sameLine(bridge.current, shown);
     if (mine && output.dataset.state === 'ready' && output.textContent.trim() && !bridge.lastTranslationError && kind !== 'better') return;
@@ -261,7 +261,7 @@
       if ((bridge.growRetries = (bridge.growRetries || 0) + 1) <= 2) setTimeout(() => {
         if (bridge.serial !== id || bridge.current !== source || !enabled || !translationVisible) return;
         const again = ++bridge.serial; bridge.growingId = again;
-        try { window.__tomoyoTranslateRequest(JSON.stringify({ id: again, text: source, options: bridge.options?.() || {} })); } catch {}
+        try { window.__megulitTranslateRequest(JSON.stringify({ id: again, text: source, options: bridge.options?.() || {} })); } catch {}
       }, 1500);
       return;
     }

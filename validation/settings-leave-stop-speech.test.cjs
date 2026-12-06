@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
+const {openAppPage} = require('./helpers/edge-page-ready.cjs');
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
 const {startEdge}=require('./library-views-perf.cjs');
@@ -43,7 +44,7 @@ function makeHarness(settingsData){
  window.Audio = FakeAudio;
  const wav = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
  const settingsData = ${JSON.stringify(settingsData)};
- window.__TOME_TEST_TRANSPORT__ = async (command, args = {}) => {
+ window.__MEGULIT_TEST_TRANSPORT__ = async (command, args = {}) => {
   if (command !== 'service') return null;
   const req = args.request || {};
   switch (req.action) {
@@ -107,17 +108,7 @@ test('leaving Settings stops playing speech preview and cancels in-flight previe
  browser=await startEdge(path.join(root,'edge'));
  const origin='http://127.0.0.1:'+server.address().port;
 
- await browser.send('Page.navigate',{url:origin+'/__test-settings.html'});
- const bootDeadline=Date.now()+30000;
- let booted=false,lastState=null;
- while(Date.now()<bootDeadline){
-  try{
-   lastState=await browser.evaluate(`({path:location.pathname,readyState:document.readyState,ready:!!window.__TOME_READY__,hasTest:!!window.__megulitTest})`);
-   if(lastState.path==='/__test-settings.html'&&lastState.readyState==='complete'&&lastState.ready&&lastState.hasTest){booted=true;break;}
-  }catch(e){lastState={evalError:String(e?.message||e)};}
-  await new Promise(r=>setTimeout(r,50));
- }
- assert.equal(booted,true,'settings test page did not finish booting within 30s: '+JSON.stringify(lastState));
+ await openAppPage(browser, 'home', origin+'/__test-settings.html');
 
  const report=await browser.evaluate(`(async()=>{
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -126,7 +117,6 @@ test('leaving Settings stops playing speech preview and cancels in-flight previe
    while (Date.now() < end) { const v = fn(); if (v) return v; await wait(20); }
    throw new Error('TIMEOUT: ' + label);
   };
-  await waitFor(() => window.__TOME_READY__ && window.__megulitTest, 'app ready');
   localStorage.setItem('megulit-settings-section', 'speech');
   await window.__megulitTest.navigate('settings');
   const openSpeech = async () => {

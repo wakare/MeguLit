@@ -104,15 +104,13 @@ test('immersion default on with a one-time switch',()=>{
  assert.strictEqual(cleanV4({immersion:false,immersionV:2}).immersion,false);
 });
 
-// E285 (CLANNAD write-back report): script first, Chinese font, Alt+H leaves write-back on, English and "none" display.
-test('write-back uses the script, a Chinese font, survives Alt+H; display offers English and none',()=>{
+// E285 (CLANNAD write-back report): script first, Chinese font, English and "none" display.
+test('write-back uses the script and a Chinese font; display offers English and none',()=>{
  const read=f=>fs.readFileSync(path.join(root,f),'utf8');
  const {Reader}=require('../services/reader.cjs'),returned={};
  const value=Reader.prototype.localTranslation.call({gal:{hooks:{scriptTranslation(text,result){result.source='patch';return text==='本文'?'译文':'';}}},embedCached(){}},'本文','zh',returned);
  assert.equal(value,'译文');assert.equal(returned.source,'patch');
  assert.match(read('native/HookBridge.cs'),/TranslateMode\?TranslateFont\(\):""/);
- assert.match(read('core/hook-native.cjs'),/coverEnabled!==false\|\|preferences\.embedTranslation===true/);
- assert.match(read('core/hook-control.cjs'),/m\.matched&&h\.preferences\?\.embedTranslation===true/);
  const style=require('../core/game-style.js');
  for(const d of ['bilingual-en','english','none'])assert.match(read('core/game-style.js'),new RegExp("'"+d+"'"));
  const {HookNative}=require('../core/hook-native.cjs'),hook=Object.create(HookNative.prototype);hook.trace=()=>{};
@@ -182,11 +180,17 @@ test('KiriKiri %n; codes are removed and doubled lines kept once',()=>{
 // E297: release notes are bilingual collapsible blocks; the update card still shows the reader's language.
 test('release body uses language blocks; update card reads them',()=>{
  const rel=fs.readFileSync(path.join(root,'Release.ps1'),'utf8');
- assert.match(rel,/function LangBlocks/);assert.match(rel,/Hotfix \$stamp/);
+ const publish=fs.readFileSync(path.join(root,'tools/publish-signed-release.ps1'),'utf8');
+ assert.match(rel,/function LangBlocks/);assert.match(rel,/Publish-SignedRelease/);
+ assert.match(publish,/v\$Label Hotfix[\s\S]*?\(LangBlocks \$Zh \$En \$false\)/);
  const src=fs.readFileSync(path.join(root,'web/update-notice.js'),'utf8').replace(/\r\n/g,'\n'),a=src.indexOf('function blockText'),b=src.indexOf('let card=null');
  const notesFor=new Function(src.slice(a,b)+';return notesFor;')();
  const body='## MeguLit v9\n\n<details open>\n<summary><b>中文</b></summary>\n\n- 修复A\n\n</details>\n\n---\n\n<details>\n<summary><b>English</b></summary>\n\n- Fixed A\n\n</details>';
  assert.deepStrictEqual(notesFor(body,'zh').map(n=>n.text),['MeguLit v9','修复A']);
  assert.deepStrictEqual(notesFor(body,'en').map(n=>n.text),['MeguLit v9','Fixed A']);
+ const hotfix=body+'\n\n---\n\n<details>\n<summary><b>🔧 v9a Hotfix</b>（点击展开 / click to expand）</summary>\n\n'+
+  '<details>\n<summary><b>中文</b></summary>\n\n- 热修B\n\n</details>\n\n---\n\n<details>\n<summary><b>English</b></summary>\n\n- Hotfix B\n\n</details>\n\n</details>';
+ assert.deepStrictEqual(notesFor(hotfix,'zh').map(n=>n.text),['🔧 v9a Hotfix','热修B','MeguLit v9','修复A']);
+ assert.deepStrictEqual(notesFor(hotfix,'en').map(n=>n.text),['🔧 v9a Hotfix','Hotfix B','MeguLit v9','Fixed A']);
  assert.deepStrictEqual(notesFor('- 旧\n---\n- old','en').map(n=>n.text),['old']);
 });

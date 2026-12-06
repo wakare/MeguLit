@@ -9,7 +9,7 @@ const store=require('../services/store.cjs');
 const {deleteWord,restoreWord,cleanUiState}=require('../services/bridge.cjs');
 
 function fixture(t){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'tome-final-test-'));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'megulit-final-test-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const snapshot=path.join(root,'migration','baseline-20261103');fs.mkdirSync(path.join(snapshot,'config'),{recursive:true});
  const source=new DatabaseSync(path.join(snapshot,'legacy.sqlite'));
@@ -103,6 +103,6 @@ test('asset reads cannot escape the dedicated asset directory',t=>{
  const {root}=fixture(t);assert.equal(store.imageData(root,'covers','../private.json'),'');assert.equal(store.imageData(root,'covers','C:\\private.png'),'');
 });
 test('UI migration retains both namespaces and excludes credential-shaped keys',()=>{
- const values=cleanUiState({'tome-home-bg':'{"blur":8}','tome-log-position':'{"x":10}','tomoyo-ui-language':'ja','tomoyo-api-key':'never-import','tome-token':'never-import','unrelated':'ignore'});
- assert.deepEqual(Object.keys(values).sort(),['tome-home-bg','tome-log-position','tomoyo-ui-language']);
+ const values=cleanUiState({'tome-home-bg':'{"blur":8}','tome-log-position':'{"x":10}','tomoyo-ui-language':'ja','megulit-ui-language':'ja','megulit-api-key':'never-import','tome-token':'never-import','unrelated':'ignore'}); // @legacy-tomoyo
+ assert.deepEqual(Object.keys(values).sort(),['megulit-ui-language','tome-home-bg','tome-log-position','tomoyo-ui-language']); // @legacy-tomoyo
 });

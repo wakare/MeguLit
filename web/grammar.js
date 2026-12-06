@@ -25,22 +25,22 @@ import {exAttr} from './example-ruby.js';
 import {howToHTML,rowSpecs,pickLines,gameLineHTML,gameNoneHTML} from './grammar-howto.js';
 import {pageNav} from './page-nav.js';
 export const grammarMessages={
- zh:{level:'等级',soon:'这一级的课程还在写，先把 N5 学扎实',done:'已学完',progress:'完成度',accuracy:'练习正确率',noAnswers:'还没做练习',back:'← 课程列表',form:'接法',uses:'常见用法',pitfalls:'容易错的地方',fromGames:'你玩过的游戏里',
+ zh:{level:'等级',soon:'这一级的课程还在写，先把 N5 学扎实',done:'已学完',progress:'完成度',accuracy:'练习正确率',noAnswers:'还没做练习',back:'← 课程列表',form:'接法',uses:'常见用法',pitfalls:'容易错的地方',fromGames:'你在书架和游戏中读过的句子',
   builtin:'通用例句',builtinHelp:'你读过的台词里还没找到这个语法，先看这几句',practice:'练习',check:'选一个填进空里',right:'答对了',wrong:'不对，正确答案是',next:'下一题',retry:'再练一句同类台词',markDone:'标记为已学完',unmark:'取消已学完',
-  anki:'加入 Anki',ankiDone:'已加入 Anki',ankiFail:'加入 Anki 失败',counting:'正在从读过的台词里找例句……',real:'句来自你的游戏',human:'汉化 / 官方译文',machine:'机器翻译',noTranslation:'暂无译文',finished:'这一组练完了',
+  anki:'加入 Anki',ankiDone:'已加入 Anki',ankiFail:'加入 Anki 失败',counting:'正在从读过的台词里找例句……',real:'句来自你的阅读记录',human:'汉化 / 官方译文',machine:'机器翻译',noTranslation:'暂无译文',finished:'这一组练完了',
   script:'剧本',map:'日语核心体系总览',mapLead:'先看全局：一句日语由哪几块拼成，每个 N5 语法点在哪一块。点开一块看看',mapOpen:'打开体系地图',onMap:'在体系地图上',learnedOf:'已学',conj:'活用演示台',conjLead:'选一个词，切换变形，只有词尾会动',
   pickWord:'选一个词',reading:'读音',particles:'助词放置',particlesLead:'把助词拖进空位，或者先点助词再点空位',placeHere:'放这里',notHere:'放不进这里：',speak:'朗读',speakFail:'朗读需要语音引擎（设置 → 语音）',explain:'点开看解释',
   close:'关闭',correctForm:'正确的接法',lit:'句子亮了'},
  ja:{level:'レベル',soon:'このレベルの講座は準備中です。まずは N5 を固めましょう',done:'学習済み',progress:'達成度',accuracy:'練習の正答率',noAnswers:'まだ練習していません',back:'← 講座一覧',form:'接続',uses:'よくある使い方',
-  pitfalls:'間違えやすい点',fromGames:'あなたが遊んだゲームから',builtin:'基本の例文',builtinHelp:'読んだセリフにはまだこの文法が見つかりません。まずはこちらを',practice:'練習',check:'空欄に入るものを選んでください',right:'正解',wrong:'残念、正解は',
+  pitfalls:'間違えやすい点',fromGames:'本棚やゲームで読んだ例文',builtin:'基本の例文',builtinHelp:'読んだセリフにはまだこの文法が見つかりません。まずはこちらを',practice:'練習',check:'空欄に入るものを選んでください',right:'正解',wrong:'残念、正解は',
   next:'次の問題',retry:'同じ種類のセリフでもう一問',markDone:'学習済みにする',unmark:'学習済みを取り消す',anki:'Anki に追加',ankiDone:'Anki に追加しました',ankiFail:'Anki に追加できませんでした',counting:'読んだセリフから例文を探しています……',
-  real:'文があなたのゲームから',human:'翻訳グループ／公式訳',machine:'機械翻訳',noTranslation:'訳文なし',finished:'このセットは終わりです',script:'シナリオ',map:'日本語の全体マップ',mapLead:'まず全体像から。文がどんな部品でできていて、N5 の文法がどこにあるか。ブロックを開いてみましょう',
+  real:'文が読書履歴から',human:'翻訳グループ／公式訳',machine:'機械翻訳',noTranslation:'訳文なし',finished:'このセットは終わりです',script:'シナリオ',map:'日本語の全体マップ',mapLead:'まず全体像から。文がどんな部品でできていて、N5 の文法がどこにあるか。ブロックを開いてみましょう',
   mapOpen:'全体マップを開く',onMap:'マップ上の位置',learnedOf:'学習済み',conj:'活用ラボ',conjLead:'語を選んで形を切り替えると、語尾だけが動きます',pickWord:'語を選ぶ',reading:'読み',particles:'助詞パズル',particlesLead:'助詞を空欄にドラッグ、または助詞→空欄の順にタップ',
   placeHere:'ここに置く',notHere:'ここには入りません：',speak:'読み上げ',speakFail:'読み上げには音声エンジンが必要です（設定 → 音声）',explain:'タップで解説',close:'閉じる',correctForm:'正しい接続',lit:'文が光りました'},
  en:{level:'Level',soon:'Lessons for this level are on the way; get N5 solid first',done:'Learned',progress:'Progress',accuracy:'Exercise accuracy',noAnswers:'No exercises yet',
-  back:'← All lessons',form:'How it attaches',uses:'Common uses',pitfalls:'Easy mistakes',fromGames:'From games you played',builtin:'Basic examples',builtinHelp:'Your lines do not show this point yet, so start with these',
+  back:'← All lessons',form:'How it attaches',uses:'Common uses',pitfalls:'Easy mistakes',fromGames:'From the bookshelf and games you’ve read',builtin:'Basic examples',builtinHelp:'Your lines do not show this point yet, so start with these',
   practice:'Practice',check:'Pick what fills the blank',right:'Correct',wrong:'Not quite, the answer is',next:'Next',retry:'Another line of the same kind',markDone:'Mark as learned',
-  unmark:'Unmark learned',anki:'Add to Anki',ankiDone:'Added to Anki',ankiFail:'Could not add to Anki',counting:'Looking for examples in the lines you read…',real:'lines from your games',
+  unmark:'Unmark learned',anki:'Add to Anki',ankiDone:'Added to Anki',ankiFail:'Could not add to Anki',counting:'Looking for examples in the lines you read…',real:'lines from your reading history',
   human:'Fan / official translation',machine:'Machine translation',noTranslation:'No translation',finished:'Set finished',script:'script',map:'Map of Japanese grammar',
   mapLead:'The big picture first: the parts a Japanese sentence is built from, and where each N5 point sits. Open a block',mapOpen:'Open the map',onMap:'On the map',
   learnedOf:'learned',conj:'Conjugation lab',conjLead:'Pick a word and switch forms; only the ending moves',pickWord:'Pick a word',reading:'Reading',particles:'Particle puzzle',
@@ -67,10 +67,10 @@ const GROUP_FLAVOR={particle:'助词就是咒文里的符文——贴错一个�
 /* The opening line: Megumin introduces the point and, when your reading has it, the games you met it in. */
 export function meguminIntro(point,real,locale){
  const t=loc(point.title,locale),games=[...new Set((real||[]).map(e=>e.title).filter(Boolean))];
- if(locale==='en')return games.length?`I am Megumin! Today's spell: ${t}. You have already met it in ${games.slice(0,2).join(' and ')}, so we practise with your own lines.`:`I am Megumin! Today's spell: ${t}. No lines from your games yet, so we start with mine.`;
+ if(locale==='en')return games.length?`I am Megumin! Today's spell: ${t}. You have already met it in ${games.slice(0,2).join(' and ')}, so we practise with your own lines.`:`I am Megumin! Today's spell: ${t}. No matching lines from your reading yet, so we start with mine.`;
  if(locale==='ja')return games.length?`我が名はめぐみん！今日の魔法は「${t}」。『${games.slice(0,2).join('』『')}』でもう出会っているはず！`:`我が名はめぐみん！今日の魔法は「${t}」。まずは基本の例文から！`;
  const open=`吾名惠惠！红魔族第一的魔法使，今天传授你的禁咒是——「${t}」！`;
- const hook=games.length?`其实你早就见过它了：在《${games.slice(0,2).join('》和《')}》里，它至少出场了 ${real.length} 次。待会儿就拿你自己读过的台词来练！`:'你的游戏记录里还没捉到它——先用我准备的例句练手，之后玩 gal 时留意它出场！';
+ const hook=games.length?`其实你早就见过它了：在《${games.slice(0,2).join('》和《')}》里，它至少出场了 ${real.length} 次。待会儿就拿你自己读过的台词来练！`:'你的阅读记录里还没找到它，先用这几句练手吧！';
  return `${open}${GROUP_FLAVOR[point.group]||'这是拼出一句话的基础魔法阵之一，记住它，台词会突然好懂很多！'}${hook}`;
 }
 /* The lesson to start from: the first N5 point not learned yet. */
@@ -154,7 +154,8 @@ export function useAnkiCards(cards){
   const twin=base.find(p=>(p.hits||[]).some(h=>c.hits.includes(h))||loc(p.title,'zh').split(/\s*——\s*/)[0].split(/\s*[／/]\s*/).some(h=>h&&h===word));
   if(twin){(twin.anki||(twin.anki=[])).push(c);continue;}
   const builtin=c.examples.filter(e=>e.ja).slice(0,4).map(e=>({ja:e.ja,hl:e.hl||c.hits.find(h=>e.ja.includes(h))||'',zh:e.zh}));
-  const others=list.filter(o=>o.level===c.level&&o!==c).map(o=>o.hits[0]).filter(h=>h&&!c.hits.includes(h));
+  /* 2026-11-28 another card's word can be a Chinese gloss (「敬语助动词「れる」」): only plain Japanese forms are offered as wrong answers */
+  const others=list.filter(o=>o.level===c.level&&o!==c).map(o=>o.hits[0]).filter(h=>h&&plainJapanese(h)&&!c.hits.includes(h));
   const wrong=[0,7,19].map(k=>others[(c.order+k)%Math.max(1,others.length)]).filter((v,i,a)=>v&&a.indexOf(v)===i);
   const title=`${word} —— ${short(c.explain[0])}`,gist=c.explain[0]||'';
   const kind=kindOf(c);ANKI.push({id:c.id,level:c.level,group:kind,node:{cond:'clauses',link:'clauses',time:'clauses',perm:'auxiliary',guess:'auxiliary',voice:'auxiliary',
@@ -292,6 +293,24 @@ function formulaHTML(a,esc){return a.split(/\s*\+\s*/).map((part,i)=>`${i?'<i cl
    or three ways — the real one and the grammar swapped for a look-alike — and you pick the one a Japanese speaker would
    say; the right one lights its grammar and says why, a wrong pick says why not. N0 words add one more round: who
    would say it (the era and the crowd). */
+/* 2026-11-28 (owner: 「？这边算法啥情况」, 9-nine: 「私が手伝っ敬语助动词「れる」」 was offered as a line): a wrong line swaps the
+   grammar for a Japanese look-alike only, from these groups (てあげる → てくれる / てもらう, ている → てある …), so it takes a
+   moment's thought. A deck card's other forms (another card's word, possibly a Chinese gloss) are never used; a built-in
+   lesson's hand-picked wrong forms may fill in. Anything that is not plain Japanese is dropped; no wrong line, no round. */
+const LOOK_ALIKE=[['てあげる','てくれる','てもらう','てやる'],['てあげた','てくれた','てもらった'],['てあげて','てくれて','てもらって'],['あげる','くれる','もらう'],
+ ['ている','てある','ておく','てしまう'],['ていた','てあった','ておいた','てしまった'],['られる','させる','させられる'],['れる','せる'],['たら','れば','なら'],
+ ['ように','ために'],['そうだ','ようだ','らしい'],['なければならない','なくてもいい','てはいけない'],['ので','のに','から'],['だけ','しか','ばかり'],['ても','ては'],
+ ['は','が'],['に','で','へ'],['を','が'],['から','まで','より']];
+const LOOK_GROUPS=[...LOOK_ALIKE,...LOOK_ALIKE.filter(g=>g.every(m=>m.startsWith('て'))).map(g=>g.map(m=>'で'+m.slice(1)))];
+// Simplified Chinese characters a gloss or tag would carry that Japanese never writes
+const ZH_ONLY=/[语动词态让给为这们么吗说话请问认识谁时过进现关对应该样种还没发从书车东边见觉论设计记读练习题释义类别标签谦]/u;
+export function plainJapanese(form){const t=String(form||'');return /^[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー々]{1,12}$/u.test(t)&&/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(t)&&!ZH_ONLY.test(t);}
+export function lookAlikes(answer){
+ const out=[];for(const g of LOOK_GROUPS)for(const m of [...g].sort((a,b)=>b.length-a.length)){
+  if(answer!==m&&!([...m].length>=2&&answer.endsWith(m)))continue;
+  const head=answer.slice(0,answer.length-m.length);for(const x of g)if(x!==m)out.push(head+x);break;}
+ return [...new Set(out)].filter(x=>x!==answer&&plainJapanese(x));
+}
 export function judgeRounds(point,real=[]){
  const lines=[...real.filter(e=>e.end>e.start),...builtinExamples(point)].filter((e,k,a)=>e.end>e.start&&a.findIndex(x=>x.text===e.text)===k);
  const out=[],max=point.era?1:3;
@@ -301,10 +320,13 @@ export function judgeRounds(point,real=[]){
    start=h.start;end=h.end;answer=h.text;others=point.wrong||[];}
   else{const b=blankOf(point,e.text,e.start,e.end);if(!point.choices.includes(b.answer))continue;start=b.start;end=b.end;answer=b.answer;others=point.choices.filter(c=>c!==b.answer);
    }
-  const c=[...e.text],wrong=others.filter(x=>x!==answer).slice(0,24),n=[...e.text].length+out.length,pick=[wrong[n%Math.max(1,wrong.length)],wrong[(n+3)%Math.max(1,
+  others=[...lookAlikes(answer),...(point.source==='anki'?[]:others)];
+  const c=[...e.text],wrong=[...new Set(others)].filter(x=>x!==answer&&plainJapanese(x)).slice(0,24),n=[...e.text].length+out.length,pick=[wrong[n%Math.max(1,wrong.length)],wrong[(n+3)%Math.max(1,
    wrong.length)]].filter((x,i,a)=>x&&a.indexOf(x)===i);
   if(!pick.length)continue;
-  const opts=[{text:e.text,ok:true,start,end},...pick.map(x=>({text:c.slice(0,start).join('')+x+c.slice(end).join(''),ok:false,start,end:start+[...x].length,form:x}))];
+  const opts=[{text:e.text,ok:true,start,end},...pick.map(x=>({text:c.slice(0,start).join('')+x+c.slice(end).join(''),ok:false,start,end:start+[...x].length,form:x}))]
+   .filter(o=>o.ok||o.text!==e.text&&[...o.text].every(ch=>!ZH_ONLY.test(ch)||e.text.includes(ch)));
+  if(opts.length<2)continue;
   const k=n%opts.length;[opts[0],opts[k]]=[opts[k],opts[0]];
   out.push({answer,translation:e.translation||'',title:e.title||'',options:opts});}
  return out;
@@ -387,6 +409,12 @@ export function keepStep(id,n,max=n){if(!id)return;const prev=stepOf(id);lessonS
 const FRESH_MS=5*60*1000;
 export function grammarMemo(){return memo;}
 export async function mountGrammar(target,{api,locale,esc,toast,isCurrent=()=>true}){
+ const hidden = await api('hidden_games');
+ if (!isCurrent()) return;
+ const visibility = JSON.stringify(hidden.map(game => game.id).sort());
+ if (memo.visibility !== visibility) Object.assign(memo, {
+  visibility, data:null, at:0, anki:null, ankiAt:0, ankiJob:null, reportExamples:{}, rewards:undefined
+ });
  const w=grammarMessages[locale]||grammarMessages.zh;let data=memo.data,level=memo.level,view=memo.view,point=pointById(memo.point)||null,openNode=memo.openNode,
   scene=memo.scene,piece=memo.piece,step=memo.step,timer=0,audio=null;
  if(view==='lesson'&&!point)view='list';
@@ -534,7 +562,7 @@ export async function mountGrammar(target,{api,locale,esc,toast,isCurrent=()=>tr
  }
  /* 2026-11-15 原声 or 朗读 on every read-aloud button of a lesson */
  function labelSpeak(scope){import('./sentence-voice.js').then(m=>m.labelVoices(api,[...scope.querySelectorAll('[data-speak]')].map(b=>({button:b,text:b.dataset.speak})))).catch(()=>{});}
- async function speak(text,button){button.disabled=true;try{audio?.pause();await (await import('./sentence-voice.js')).playSentence(api,text,button);}catch{toast?.(w.speakFail);
+ async function speak(text,button){button.disabled=true;try{audio?.pause();await (await import('./sentence-voice.js')).playSentence(api,text,button);}catch(error){toast?.(error?.userMessage||w.speakFail);
   }finally{button.disabled=false;}}
  function bindConj(){const box=root.querySelector('[data-conj]');if(!box)return;let wordIndex=0,form=CONJ_FORM[point.id]||'masu';
   const redraw=(animate)=>{const box=root.querySelector('[data-conj]');if(!box)return;const old=box.querySelector('.gm-ending')?.textContent;box.outerHTML=conjHTML(point.id,
@@ -620,7 +648,7 @@ export async function mountGrammar(target,{api,locale,esc,toast,isCurrent=()=>tr
    const pick=async ch=>{if(answered!=null)return;answered=ch;const right=ch===order[i].answer;if(right){score++;streak++;}else streak=0;draw();const blank=box.querySelector('.gm-blank');
     if(right){fx.invert(blank);fx.push(blank);fx.burst(blank);const q=order[i],head=box.querySelector('.gm-verdict.ok b');if(head&&streak>=2){const [line,src]=quote('praise');
     head.innerHTML=`${esc(line)} <small class="rw-src">めぐみん · ${esc(src)} · ${streak} 连对</small>`;}reward('answer',{ref:point.id,streak,line:q.origin==='history'||q.origin==='script'?{
-    text:q.text,title:q.title,translation:q.translation,origin:q.origin,readAt:q.readAt}:null,anchor:blank});}else fx.glitch(box.querySelector('.gm-q'));try{const r=await api('grammar_answer',
+    text:q.text,title:q.title,gameId:q.gameId,translation:q.translation,origin:q.origin,readAt:q.readAt}:null,anchor:blank});}else fx.glitch(box.querySelector('.gm-q'));try{const r=await api('grammar_answer',
     {point:point.id,correct:answered===order[i].answer});data={...(data||{}),progress:{...(data?.progress||{}),[point.id]:r}};data.completion=completion(data.progress);
     save();}catch{}};
    box.querySelectorAll('[data-choice]').forEach(b=>{b.onclick=()=>pick(b.dataset.choice);if(answered==null)pointerDrag(b,{over:'[data-drop]',onDrop:()=>pick(b.dataset.choice)});

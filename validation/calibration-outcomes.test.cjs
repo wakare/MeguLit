@@ -146,7 +146,7 @@ test('dark text never gets a dark outline, whatever set the two colours; the tra
  const outline=(p,color)=>{const fillDark=p.textGradient!==true&&luma(p.textColor)!==null&&luma(p.textColor)<.35;return fillDark&&(luma(color)===null?false:luma(color)<.35)?'#ffffff':color;};
  assert.equal(outline({textColor:'#000001'},'#000000'),'#ffffff');assert.equal(outline({textColor:'#f8f8f8'},'#000000'),'#000000');assert.equal(outline({textColor:'#000001'},'#f4f4ff'),'#f4f4ff');assert.equal(outline({textColor:'#000001',textGradient:true},'#000000'),'#000000');
  /* frames 2 and 6 of the recording: the Japanese line had its white outline, the translation under it the saved black one */
- assert.ok(gal.includes('--tomoyo-jp-stroke-color:var(--tomoyo-gal-line-edge); --tomoyo-ruby-stroke-color:var(--tomoyo-gal-line-edge); --tomoyo-cn-stroke-color:var(--tomoyo-gal-line-edge); }'));});
+ assert.ok(gal.includes('--megulit-jp-stroke-color:var(--megulit-gal-line-edge); --megulit-ruby-stroke-color:var(--megulit-gal-line-edge); --megulit-cn-stroke-color:var(--megulit-gal-line-edge); }'));});
 
 /* 2026-11-21 (owner, test pack v5 ファタ 03:32:53Z: the measurement was cancelled and hiding never came back): a give way lasts
    HookNative.GIVE_WAY_MS at most, whatever the measurement does: then the hide and the replacement are back, the calibration ends */
@@ -173,4 +173,15 @@ test('saving the calibrated translation gap and its undo through Reader survives
   reader.gal.styleSync=open();
   assert.deepEqual(reader.gal.styleSync.profile.prefs,{...original,gap});
  }
+});
+test('a rejected calibration request tells the reader why it could not start',async()=>{
+ const {Reader}=require('../services/reader.cjs');
+ const reader=Object.assign(Object.create(Reader.prototype),{active:()=>true});
+ const request={type:'gameStyleSync',key:'a'.repeat(64),part:'all',owner:'reader'};
+ reader.gal=null;
+ const state=async()=>(await reader.message(request)).replies.find(r=>r.method==='gameStyleStatus')?.args[0].gameStyleState;
+ assert.equal(await state(),'notBound');
+ let replayed=0;
+ reader.gal={state:{bound:true},styleSync:{profileKey:'b'.repeat(64),replay:()=>replayed++},controller:{beginStyleSync:()=>assert.fail('stale request measured the new game')}};
+ assert.equal(await state(),'targetChanged');assert.equal(replayed,1);
 });

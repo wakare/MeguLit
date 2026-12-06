@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
+const {openAppPage} = require('./helpers/edge-page-ready.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -55,7 +56,7 @@ async function waitFor(cdp, expr, label, timeoutMs = 30000) {
   const diag = await cdp.evaluate(`(() => ({
     href: location.href,
     readyState: document.readyState,
-    tomeReady: !!window.__TOME_READY__,
+    megulitReady: !!window.__MEGULIT_READY__,
     dictCalls: (window.__dictCalls || []).length,
     bootErrors: (window.__bootErrors || []).slice(0, 5),
     appText: (document.querySelector('#app')?.textContent || '').trim().slice(0, 120),
@@ -109,9 +110,9 @@ test('dictionary page in English locale sends language=en for local lookup and J
         window.__bootErrors = [];
         window.addEventListener('error', e => window.__bootErrors.push(String(e.message || e.error || 'error')));
         window.addEventListener('unhandledrejection', e => window.__bootErrors.push(String(e.reason || 'rejection')));
-        localStorage.setItem('tomoyo-ui-language', 'en');
+        localStorage.setItem('megulit-ui-language', 'en');
         window.__dictCalls = [];
-        window.__TOME_TEST_TRANSPORT__ = async (cmd, args) => {
+        window.__MEGULIT_TEST_TRANSPORT__ = async (cmd, args) => {
           if (cmd !== 'service') return {};
           const req = args?.request || {};
           const a = req.action;
@@ -133,11 +134,11 @@ test('dictionary page in English locale sends language=en for local lookup and J
       `,
     });
 
-    await cdp.send('Page.navigate', { url });
+    await openAppPage(cdp, 'home', url);
     await waitFor(
       cdp,
-      "document.readyState === 'complete' && window.__TOME_READY__ === true && !!document.querySelector('[data-route=\"learning\"]')",
-      'app boot and learning route button',
+      "!!document.querySelector('[data-route=\"learning\"]')",
+      'learning route button',
     );
     await cdp.evaluate("document.querySelector('[data-route=\"learning\"]').click()");
     await waitFor(cdp, "!!document.querySelector('[data-tab=\"dictionary\"]')", 'dictionary tab button');

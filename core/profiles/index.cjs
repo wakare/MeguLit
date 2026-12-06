@@ -15,20 +15,32 @@ const DEFAULTS=require('./defaults.cjs');
 const ENGINE_DIR=path.join(__dirname,'engines'),GAME_DIR=path.join(__dirname,'games');
 const KEY=/^[a-z0-9][a-z0-9-]{1,62}$/;
 /* names the engine detectors use (services/original-engines/registry.cjs names, hook page engines, probe ids) -> engine file id */
-const ALIASES={'bgi':'bgi','ethornell':'bgi','bgi/ethornell':'bgi','yuris':'yuris','yu-ris':'yuris','kirikiri':'kirikiri','kirikiriz':'kirikiri','krkr':'kirikiri','krkrz':'kirikiri','krkr2':'kirikiri','tvpx':'kirikiri','siglus':'siglus','siglusengine':'siglus','reallive':'reallive','catsystem2':'catsystem2','cs2':'catsystem2','artemis':'artemis','malie':'malie','advhd':'advhd','willplus':'advhd','kogado':'kogado','majiro':'majiro','qlie':'qlie','softpal':'softpal','nexas':'nexas','system3x':'system3','system3':'system3','system4':'system4','shiinario':'shiinario','entis':'entis','cotopha':'entis','nscripter':'nscripter','livemaker':'livemaker','stuffscript':'stuffscript','unity':'unity','renpy':'renpy','tyrano':'tyrano','rpgmaker':'rpgmaker','rpgmakermvmz':'rpgmaker','rpgmakermv':'rpgmaker','rpgmakermz':'rpgmaker','rpgmv':'rpgmaker','rpgmz':'rpgmaker','mages':'mages','wolf':'wolf','avg32':'avg32','unknown':'','rpgm':'rpgmaker','rmmv':'rpgmaker','rmmz':'rpgmaker'};
+const ALIASES={'bgi':'bgi','ethornell':'bgi','bgi/ethornell':'bgi','yuris':'yuris','yu-ris':'yuris','kirikiri':'kirikiri','kirikiriz':'kirikiri','krkr':'kirikiri','krkrz':'kirikiri','krkr2':'kirikiri','tvpx':'kirikiri','siglus':'siglus','siglusengine':'siglus','reallive':'reallive','catsystem2':'catsystem2','cs2':'catsystem2','artemis':'artemis','malie':'malie','advhd':'advhd','willplus':'advhd','kogado':'kogado','majiro':'majiro','qlie':'qlie','softpal':'softpal','nexas':'nexas','system3x':'system3','system3':'system3','system4':'system4','shiinario':'shiinario','entis':'entis','cotopha':'entis','nscripter':'nscripter','livemaker':'livemaker','stuffscript':'stuffscript','unity':'unity','renpy':'renpy','tyrano':'tyrano','tyranoscript':'tyrano','tyranobuilder':'tyrano','rpgmaker':'rpgmaker','rpgmakermvmz':'rpgmaker','rpgmakermv':'rpgmaker','rpgmakermz':'rpgmaker','rpgmv':'rpgmaker','rpgmz':'rpgmaker','mages':'mages','wolf':'wolf','avg32':'avg32','unknown':'','rpgm':'rpgmaker','rmmv':'rpgmaker','rmmz':'rpgmaker'};
 Object.assign(ALIASES,{rgss:'rgss',rgss1:'rgss',rgss2:'rgss',rgss3:'rgss',rgss13:'rgss',rpgmakerxp:'rgss',rpgmakervx:'rgss',rpgmakervxace:'rgss',rpgmakervxxp:'rgss'});
 /* program names many unrelated games share: they count as a weak sign only */
 const GENERIC_EXE=new Set(['game.exe','bgi.exe','siglusengine.exe','advhd.exe','malie.exe','cs2.exe','start.exe','launcher.exe','system.exe','reallive.exe','krkr.exe','krkrz.exe','tvpwin32.exe','nscripter.exe','nscr.exe','gamepro.exe','main.exe','play.exe','run.exe','setup.exe','config.exe','avg32.exe','sys4.exe','system4.exe','livemaker.exe','windows.exe','nw.exe','ruby.exe','soft.exe','pal.exe','renpy.exe','python.exe']);
 
 function engineId(name){const raw=String(name||'').toLowerCase().trim();if(!raw)return '';const head=raw.split(/\s*[/(]\s*/)[0];
  for(const s of [raw,head])for(const v of [s.replace(/[^a-z0-9]/g,''),s.replace(/[^a-z0-9-]/g,'')])if(v in ALIASES)return ALIASES[v];
- const id=head.replace(/[^a-z0-9]/g,'');return /^[a-z0-9]{2,40}$/.test(id)?id:'';}
+ const id=head.replace(/[^a-z0-9]/g,'');return /^[a-z0-9]{2,40}$/.test(id)?(loadEngine(id)?.parent||id):'';}
 const fold=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[\s　・*＊\-_:：!！?？~〜「」『』【】()（）\[\]'"`.,、。]/g,'');
 const exeName=p=>path.win32.basename(String(p||'')).toLowerCase();
 
 const cache={engines:new Map(),games:null};
 function readDir(dir){try{return fs.readdirSync(dir).filter(f=>f.endsWith('.cjs')).sort();}catch{return [];}}
-function loadEngine(id){if(!id)return null;if(cache.engines.has(id))return cache.engines.get(id);let e=null;const file=path.join(ENGINE_DIR,id+'.cjs');if(fs.existsSync(file))e=require(file);cache.engines.set(id,e);return e;}
+function loadEngine(id){if(!id)return null;const component=require('../../services/adapt-components.cjs').engineProfile(id);if(component!==undefined)return component;if(cache.engines.has(id))return cache.engines.get(id);let e=null;const file=path.join(ENGINE_DIR,id+'.cjs');if(fs.existsSync(file))e=require(file);cache.engines.set(id,e);return e;}
+// The scenario framework of a Unity program, from each framework's own matches(exe). load: the engine module loader of the caller.
+function unityFramework(exe,load=loadEngine){return ['utage','higurashi','naninovel'].find(id=>load(id).matches(exe))||'';}
+// The registry reports e.g. Unity (Utage). A matched Seed also names the framework
+// when only the parent engine or the executable is known at startup.
+function frameworkFor(label,parent,seedFramework){
+ const name=String(label||'').trim().toLowerCase();
+ const qualified=/^([a-z0-9]+)\s*\(([a-z0-9]+)\)$/.exec(name);
+ const id=qualified?.[2]||((name&&name!==parent)?name:seedFramework);
+ if(!/^[a-z0-9]{2,40}$/.test(id||''))return null;
+ const framework=loadEngine(id);
+ return framework?.parent===parent?framework:null;
+}
 /* the games the repository knows: The Seed/ (built-in seeds, data, core/profiles/seed.cjs) and core/profiles/games/<key>.cjs (only
    for the rare game whose diff needs code); a seed and a games/ file of one key: the games/ file wins */
 function games(){if(cache.games)return cache.games;const files=readDir(GAME_DIR).map(f=>{const g=require(path.join(GAME_DIR,f));return {...g,key:f.slice(0,-4)};});
@@ -94,9 +106,18 @@ function copyPrints(input){const exe=String(input.exe||'');if(!exe||!path.isAbso
  printMemo.set(k,out);return out;}
 const OUTSIDE=[['sharedGame','shared-game'],['shared','shared'],['auto','auto'],['officialGame','official-game'],['official','official'],['verifiedLocal','verified-local'],['stepDown','stepdown']];
 function profileFor(input={}){input=input||{};const hit=findGame(input);const game=hit?.game||null;const {clean}=require('./domains.cjs');
- const engine=engineId(input.engine)||engineId(game?.engine)||'';const eng=loadEngine(engine);
+ const engine=engineId(input.engine)||engineId(game?.engine)||(input.folder?lunaEngine(input.folder):'');const eng=loadEngine(engine);
   let s=clone(DEFAULTS);const layers=['core'],rejected=[];if(eng){s=merge(s,clone(eng.settings||{}));layers.push('engine');}
+ const family=eng?.families?.find(f=>f.matches(game?.key,exeName(input.exe)));
+ if(family){s=merge(s,clone(family.settings));layers.push('engine-'+family.id);}
+ // A Unity library entry can have a more specific scenario engine.
+ if((!engine||engine==='unity')&&input.exe){
+  const id=unityFramework(input.exe);
+  if(id){s=merge(s,loadEngine(id).settings);layers.push(id);}
+ }
  /* a repository game file, or a skeleton seed (identity + pinned values: under this PC's calibration, the gate decides) */
+ const framework=frameworkFor(input.engine,engine,game?.ext?.framework);
+ if(framework){s=merge(s,clone(framework.settings));layers.push('engine-'+framework.engine);}
  if(game&&(!game.seed||game.status==='skeleton')){s=merge(s,clone(game.settings||{}));layers.push(game.seed?'seed-skeleton':'game');}
  /* built-in seeds (The Seed/) stand where the downloaded official diff of their layer stands; a downloaded one with a higher rev
     replaces them (input.officialGameRev / input.officialRev from services/self-check-live.cjs inputOf) */
@@ -122,6 +143,7 @@ function profileFor(input={}){input=input||{};const hit=findGame(input);const ga
  for(const [field,name0] of OUTSIDE){let v=input[field],name=name0;if(slots[field]){[name,v]=slots[field];}if(!plain(v))continue;const c=clean(v);if(c.rejected.length){rejected.push(name+': '+c.rejected.slice(0,3).join(','));continue;}s=merge(s,c.value);layers.push(name);remember(c.value,name);
  if(name==='seed'||name==='seed-game'||name.startsWith('official'))revisions.set(name,name==='seed'?seedVersion.rev:name==='seed-game'?game.seedRev:input[field+'Rev']);}
  if(['adv','nvl','mixed'].includes(input.confirmedPresentation)){s.page.presentation=input.confirmedPresentation;owners.set('page.presentation','personal');}
+ if(process.env.MEGULIT_DIAG_GPU_DRAW==='0')s.diagnostics.gpuDrawProbe=false;
  const keysFor=layer=>[...owners].filter(([,owner])=>owner===layer).map(([key])=>key);
  const application={values:Object.fromEntries([...owners.keys()].map(key=>[key,get(s,key,null)])),layers:[...revisions].map(([layer,revision])=>({layer,revision:revision||null,keys:keysFor(layer)})),personal:[...keysFor('personal'),...keysFor('auto'),...keysFor('verified-local'),...keysFor('stepdown')]};
  const exe=/^[0-9a-f]{64}$/.test(String(input.exeSha256||''))?String(input.exeSha256):'';
@@ -136,6 +158,12 @@ function get(p,key,fallback){let v=p;for(const k of String(key).split('.')){if(v
 /* the language block of a profile for the source language the reader reads ('ja', 'en', 'zh-Hans' -> 'zh-Hans', else 'zh'), {} when the
    profile has none: the caller then keeps the language-free settings */
 function forLang(p,tag){const L=p?.lang||{};const t=String(tag||'ja');return L[t]||L[t.split('-')[0]]||{};}
+/* 2026-11-29 a game folder the library names no engine for: the engine file that declares a LunaHook engine class (`lunaHook`) whose
+   static check matches the folder (services/original-engines/registry.cjs lunaHook). Only engine files that declare one take part, so
+   every other engine keeps the library's answer alone. '' when none */
+function lunaEngine(dir){if(!dir)return '';const owners=[];for(const f of readDir(ENGINE_DIR)){const e=loadEngine(f.slice(0,-4));if(Array.isArray(e?.lunaHook)&&e.lunaHook.length)owners.push(e);}if(!owners.length)return '';
+ let hits=[];try{hits=require('../../services/original-engines/registry.cjs').lunaHook(dir);}catch{return '';}
+ for(const h of hits){const e=owners.find(o=>o.lunaHook.includes(h.cls));if(e)return e.engine;}return '';}
 /* the RegExps of choice.filters (bad sources are skipped) */
 function choiceFilters(p){const out=[];for(const src of get(p,'choice.filters',[]))try{out.push(new RegExp(String(src),'u'));}catch{}return out;}
-module.exports={DEFAULTS,OPEN,forLang,profileFor,merge,apply,known,engineId,matchScore,findGame,games,loadEngine,unknownKeys,traceLine,get,choiceFilters,reload,GENERIC_EXE,ENGINE_DIR,GAME_DIR};
+module.exports={DEFAULTS,OPEN,forLang,profileFor,unityFramework,merge,apply,known,engineId,lunaEngine,matchScore,findGame,games,loadEngine,unknownKeys,traceLine,get,choiceFilters,reload,GENERIC_EXE,ENGINE_DIR,GAME_DIR};

@@ -47,7 +47,7 @@ test('a lesson is six guided steps with Megumin, built from your own games when 
  assert.equal((html.match(/data-stepbody=/g)||[]).length,6);assert.match(html,/data-stepbody="2">/,'the chosen step is shown');assert.match(html,/data-stepbody="0" hidden/);
  assert.match(html,/gm-step-dot active[^"]*" data-step="2"/);assert.match(html,/第 3 \/ 6 步/);
  assert.match(g.meguminIntro(wo,real,'zh'),/吾名惠惠/);assert.match(g.meguminIntro(wo,real,'zh'),/《魔法使いの夜》/,'names the game you met it in');
- assert.match(g.meguminIntro(wo,[],'zh'),/还没捉到它/,'falls back to built-in lines');
+ assert.match(g.meguminIntro(wo,[],'zh'),/阅读记录里还没找到它，先用这几句练手/,'falls back to built-in lines');
  assert.match(html,/<span class="gm-block" style="--i:0">名词<\/span>/,'how it attaches is drawn as blocks');
  const desu=g.lessonHTML(N5.find(p=>p.id==='kosoado'),{progress:{}},{locale:'zh',esc});assert.match(desu,/data-jd/,'points without a lab: pick the natural line');assert.match(desu,/data-ok="1"/);
 });
@@ -71,7 +71,7 @@ test('the grammar page is kept between visits instead of loading again',async()=
 
 test('the 平假名熟悉度 chart on the learning home can be clicked, heard and set',()=>{
  const src=fs.readFileSync(path.join(__dirname,'..','web','kana','views','index.js'),'utf8');
- assert.match(src,/<button type="button" class="m\$\{lv\(c\)\}" data-mk=/);assert.match(src,/ctx\.speech\.say\(k\)/);assert.match(src,/data-mk-lv/);assert.match(src,/S\.put\(KEY\.m,m\)/);
+ assert.match(src,/<button type="button" class="m\$\{lv\(c\)\}[^"]*" data-mk=/);assert.match(src,/ctx\.speech\.say\(k\)/);assert.match(src,/data-mk-lv/);assert.match(src,/S\.put\(KEY\.m,m\)/);
  assert.match(src,/\['未学','见过','熟悉','掌握'\]/);
  assert.match(fs.readFileSync(path.join(__dirname,'..','web','kana','kana.css'),'utf8'),/\.mk-card\{/);
 });
@@ -233,8 +233,10 @@ test('revisiting grammar refreshes imported examples without replacing built-in 
  }
  const B=require('../services/bluebook.cjs'),fields={Word:'試験句',Level:'N5',Explain1:'说明'},card=B.cardOf(k=>fields[k]||'',25,'Fixture');
  const {pageNav}=await import('../web/page-nav.js');
+ let hidden=[];
  const api=async action=>{
-  if(action==='grammar_bluebook'){blue++;if(locked)return {available:false,incomplete:true,errors:['EBUSY'],points:[]};return {available,points:[card],examples:{'bb-25':[{text:'今の試験句です。',translation:'entry-'+blue,origin:'history',start:2,end:5}],shared:[]}};}
+  if(action==='hidden_games')return hidden;
+  if(action==='grammar_bluebook'){blue++;if(locked)return {available:false,incomplete:true,errors:['EBUSY'],points:[]};return {available,points:[card],examples:{'bb-25':hidden.length?[]:[{text:'今の試験句です。',translation:'entry-'+blue,origin:'history',start:2,end:5}],shared:[]}};}
   if(action==='grammar_report'){reports++;return {progress:{},examples:{shared:[{text:'built-in'}]}};}
   return action==='learning_level'?{level:'none'}:{};
  };
@@ -248,6 +250,9 @@ test('revisiting grammar refreshes imported examples without replacing built-in 
  locked=true;now+=6*60000;assert.equal((await visit())['bb-25'][0].translation,'entry-2');
  locked=false;assert.equal((await visit())['bb-25'][0].translation,'entry-4');
  available=false;now+=6*60000;assert.equal((await visit())['bb-25'],undefined);
+ available=true;now+=6*60000;assert.equal((await visit())['bb-25'].length,1);
+ hidden=[{id:'private'}];assert.deepEqual((await visit())['bb-25'],[],'hide before the cache expires');
+ hidden=[];assert.equal((await visit())['bb-25'].length,1,'unhide immediately');
 });
 
 test('an offline AnkiConnect distinguishes an empty local collection from an unreadable profile',async t=>{

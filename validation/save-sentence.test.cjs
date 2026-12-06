@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {openStore}=require('../services/store.cjs'),saved=require('../services/saved-sentences.cjs'),{Reader}=require('../services/reader.cjs'),{kinds}=require('../services/account.cjs');
 const ROOT=path.join(__dirname,'..');
-function temp(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'tome-sentence-'));fs.mkdirSync(path.join(root,'data','config'),{recursive:true});t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;}
+function temp(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'megulit-sentence-'));fs.mkdirSync(path.join(root,'data','config'),{recursive:true});t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;}
 
 test('saving a line keeps one row per game and original text, and fills a missing translation',t=>{
  const db=openStore(temp(t));try{
@@ -86,11 +86,11 @@ test('the Anki callback schedules sync without re-mining a word saved by the hos
   setTimeout:(f,ms)=>delays.push(ms),clearTimeout(){},setInterval(){},console};
  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT,'web/reader/modules/anki-sync.js'),'utf8'),context);
  const entry={id:5,spellings:['晴れ'],readings:['はれ']},args={text:'明日は晴れ。'};
- await window.__tomeAnkiMined({entry,args,noteId:8,wordMined:true});
+ await window.__megulitAnkiMined({entry,args,noteId:8,wordMined:true});
  assert.equal(delays.at(-1),4000);
  const afterHost=openStore(root);
  try{assert.equal(afterHost.prepare('SELECT COUNT(*) n FROM examples').get().n,0);}finally{afterHost.close();}
- await window.__tomeAnkiMined({entry,args,noteId:8});
+ await window.__megulitAnkiMined({entry,args,noteId:8});
  const db=openStore(root);
  try{assert.deepEqual({...db.prepare('SELECT game_id,text FROM examples').get()},{game_id:null,text:args.text});}finally{db.close();}
 });
@@ -119,10 +119,10 @@ test('the reader saves the shown line for the attached game and toggles it off a
 
 function loadModule(){
  const sent=[],listeners={};
- const window={__tomoyoChinese:{},__tomoyoTranslateRequest:m=>sent.push(JSON.parse(m)),__tomeI18n:{get:()=>'zh'}};
+ const window={__megulitChinese:{},__megulitTranslateRequest:m=>sent.push(JSON.parse(m)),__megulitI18n:{get:()=>'zh'}};
  const context={window,document:{querySelectorAll:()=>[]},addEventListener:(n,f)=>{listeners[n]=f;},setTimeout:()=>0,Error,Promise,Map,Set,Number,String,Math};
  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT,'web/reader/modules/save-sentence.js'),'utf8'),context);
- return {b:window.__tomoyoChinese,sent,listeners};
+ return {b:window.__megulitChinese,sent,listeners};
 }
 
 test('source: manual upgrades an auto row, auto never downgrades, and old tables migrate to manual',t=>{
@@ -182,7 +182,7 @@ test('the bridge, drag-selection card and sentences page are wired to the same s
  assert.match(selection,/const drag=!result;/);assert.match(selection,/decorateWordActions\?\.\(card,args,result,\{drag\}\)/);
  const v4=fs.readFileSync(path.join(ROOT,'web/reader/modules/v4.js'),'utf8');
  assert.match(v4,/if\(keep\)\{/,'收藏句子 shows on every lookup card, click lookups too');assert.match(v4,/value\.sentenceSaved&&keep/);
- assert.doesNotMatch(fs.readFileSync(path.join(ROOT,'web/reader/modules/save-sentence.js'),'utf8'),/tomoyo-menu-header|keydown/);
+ assert.doesNotMatch(fs.readFileSync(path.join(ROOT,'web/reader/modules/save-sentence.js'),'utf8'),/megulit-menu-header|keydown/);
  const app=fs.readFileSync(path.join(ROOT,'web/app.js'),'utf8');
  assert.match(app,/拖动选取一段文字/);assert.match(app,/ドラッグして選択/);assert.match(app,/Drag to select/);
  assert.match(fs.readFileSync(path.join(ROOT,'web/sentences-page.js'),'utf8'),/sentence_delete/);assert.match(app,/data-word-sentence/);

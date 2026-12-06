@@ -3,9 +3,9 @@
 // so game lines, sentences and dictionary entries are never touched. Original text is kept for switching back.
 (function installI18n(){
  'use strict';
- if(window.__tomeI18n)return;
+ if(window.__megulitI18n)return;
  if(!document.documentElement||!document.body){document.addEventListener('DOMContentLoaded',installI18n,{once:true});return;}
- // English (Tomoyo) source -> [中文, 日本語]
+ // English (MeguLit) source -> [中文, 日本語]
  const EN={
   'Learning':['学习中','学習中'],
   'Settings':['设置','設定'],'General':['常规','一般'],'Lookup':['查词','辞書引き'],'Sentence window':['句子窗口','文ウィンドウ'],'Dictionary':['词典','辞書'],'Review':['复习','復習'],'Mini mode':['迷你模式',
@@ -98,6 +98,48 @@
   'OCR 覆盖原文（最后兜底）':['OCR cover (last resort)','OCR カバー（最終手段）'],
   '样式校准等待已结束，继续引擎隐藏；未确认的样式保留原设置':['Style calibration wait ended; engine hiding continues with unconfirmed style unchanged','スタイル調整の待機を終了し、未確認の設定を保持してエンジン非表示を続行'],
   '优先查找可内嵌的引擎文本流，暂不启用 OCR':['Searching for embeddable engine streams before using OCR','埋め込み可能なエンジンストリームを優先検索中、OCR は待機'],
+  /* 2026-12-03 the 内嵌 panel's status line (core/hook-control.cjs hookCheckMessage): every line the controller can send, as sent */
+  '此游戏版本不匹配，YU-RIS 0.474 隐藏没有启动':['This game version does not match; the YU-RIS 0.474 hide was not started','このゲームのバージョンが一致しないため、YU-RIS 0.474 の非表示は開始していません'],
+  '还没有支持内嵌的文本流，先启动通用读取并推进一句':['No stream can be embedded yet. Start the general reader and advance one line','埋め込みできるテキストストリームがまだありません。汎用の読み取りを開始して一文進めてください'],
+  '读取已启动，推进一句后检查捕捉结果':['Reading started. Advance one line to check what is captured','読み取りを開始しました。一文進めて取得結果を確認します'],
+  '隐藏已开启，约 3 秒后从下一句开始生效':['Hiding is on. It takes effect from the next line in about 3 seconds','非表示をオンにしました。約 3 秒後、次の一文から有効になります'],
+  '先检查游戏原文，请推进一句；识别到原文后自动启动隐藏':['Checking the game’s original text first. Advance one line; hiding starts once the text is found','先にゲームの原文を確認します。一文進めてください。原文を確認でき次第、非表示を開始します'],
+  '原文检查超过 2 秒，已恢复隐藏':['The original-text check took over 2 seconds; hiding is back on','原文の確認が 2 秒を超えたため、非表示に戻しました'],
+  '还没有台词，请在游戏里推进一句':['No dialogue yet. Advance one line in the game','まだ台詞がありません。ゲームを一文進めてください'],
+  '台词捕捉成功，由 MeguLit 原位绘制':['Dialogue captured; MeguLit draws it in place','台詞を取得しました。MeguLit が元の位置に描画します'],
+  '台词捕捉成功，由 MeguLit 接管绘制':['Dialogue captured; MeguLit takes over the drawing','台詞を取得しました。MeguLit が描画を引き受けます'],
+  '已抓到台词，正在检查游戏中的原文':['Dialogue captured. Checking the original text in the game','台詞を取得しました。ゲーム内の原文を確認しています'],
+  '台词已捕捉，正在检查游戏原文是否消失':['Dialogue captured. Checking that the game’s original text is gone','台詞を取得しました。ゲームの原文が消えたか確認しています'],
+  '台词捕捉成功，正在检查游戏画面':['Dialogue captured. Checking the game picture','台詞を取得しました。ゲーム画面を確認しています'],
+  '当前句的游戏原文已由引擎绘制层隐藏':['The game’s text of this line is hidden by the engine drawing layer','この台詞のゲーム原文は、エンジンの描画レイヤーで非表示になっています'],
+  '画面未确认：画面读取失败':['Not confirmed on screen: the picture could not be read','画面未確認：画面を読み取れませんでした'],
+  '台词太短，等待下一句较长台词完成画面检查':['This line is too short. The screen check waits for a longer one','台詞が短すぎます。次の長めの台詞で画面確認を行います'],
+  '原文已显示，正在测量并同步样式':['The original text is shown. Measuring it and syncing the style','原文を表示しました。計測してスタイルを同期しています'],
+  '原文位置已确认，正在启动隐藏；等约 3 秒后推进下一句':['The original text’s place is confirmed. Starting to hide; wait about 3 seconds, then advance','原文の位置を確認しました。非表示を開始しています。約 3 秒待ってから次へ進めてください'],
+  '没在扫描区找到原文，尚未自动启动隐藏；检查下方扫描范围或推进下一句':['The original text was not found in the scan area, so hiding has not started. Check the scan area below or advance one line','検出範囲に原文が見つからず、非表示はまだ開始していません。下の検出範囲を確認するか、一文進めてください'],
+  '捕捉成功，游戏原文可见（当前仅读取）':['Captured. The game’s original text is visible (reading only)','取得しました。ゲームの原文は表示されています（読み取りのみ）'],
+  '捕捉成功，画面未匹配到本句原文':['Captured, but this line’s original text was not matched on screen','取得しましたが、画面上でこの台詞の原文を照合できませんでした'],
+  '译文由游戏自己显示':['The game shows the translation itself','訳文はゲーム自身が表示しています'],
+  /* the rest of the 内嵌 panel that had Chinese only (hook-panel.js) */
+  '推进一句查看此流的内容':['Advance one line to see what this stream carries','一文進めると、このストリームの内容が表示されます'],
+  'Hook 引擎启动与效果检查':['Hook engine start and result check','フックエンジンの起動と結果の確認'],
+  '选择 Hook 后会检查本地组件；尚未选择对话流时不会清空文字':['Choosing Hook checks the local components. No text is cleared until a dialogue stream is chosen','Hook を選ぶとローカルのコンポーネントを確認します。会話ストリームを選ぶまで文字は消しません'],
+  '选择前请核对内容是完整对话。仅读取的流可以显示台词，不能清空游戏原文；可清空的流仅在覆盖模式启用替换。Alt+H 隐藏覆盖会关闭替换，台词读取继续。':['Before choosing, check that the content is whole dialogue. A read-only stream can show lines but cannot clear the game’s original text; a clearable stream replaces only in cover mode. Hiding the cover with Alt+H turns replacement off while reading goes on.','選ぶ前に、内容が完全な会話であることを確認してください。読み取り専用のストリームは台詞を表示できますが、ゲームの原文は消せません。消去できるストリームは、カバーモードのときだけ置き換えます。Alt+H でカバーを隠すと置き換えは止まり、台詞の読み取りは続きます。'],
+  '游戏原文仍然可见':['The game’s original text is still visible','ゲームの原文がまだ表示されています'],
+  '扫描区还有日文，可能是原文残留或其他标签，隐藏效果待确认':['Japanese is still in the scan area. It may be leftover original text or another label; the hide is not confirmed yet','検出範囲にまだ日本語があります。原文の残りか別のラベルの可能性があり、非表示は未確認です'],
+  '扫描区未识别到原文，但缺少原文基线，暂不判定隐藏成功':['No original text was found in the scan area, but there is no baseline of the original, so the hide is not counted as confirmed','検出範囲に原文は見つかりませんでしたが、原文の基準がないため、非表示の成功とは判定しません'],
+  '扫描区未识别到原文，但缺少本句绘制记录，暂不判定隐藏成功':['No original text was found in the scan area, but this line has no drawing record, so the hide is not counted as confirmed','検出範囲に原文は見つかりませんでしたが、この台詞の描画記録がないため、非表示の成功とは判定しません'],
+  '已识别脚本字符串流，使用安全读取，保留游戏原文':['A script string stream was recognised. Reading safely and keeping the game’s original text','スクリプト文字列のストリームを認識しました。安全な読み取りを使い、ゲームの原文は残します'],
+  '已识别 Naninovel，等待剧情台词流；推进一句后自动内嵌':['Naninovel recognised. Waiting for the story dialogue stream; embedding starts after you advance one line','Naninovel を認識しました。本編の台詞ストリームを待っています。一文進めると自動で埋め込みます'],
+  '正在尝试通用隐藏原文：推进几句后自动生效':['Trying the general hide of the original text. It takes effect after a few lines','汎用の原文非表示を試しています。数文進めると自動で有効になります'],
+  '已找到可内嵌的引擎钩子，进入剧情第一句后自动隐藏原文':['An embeddable engine hook was found. The original text is hidden from the first story line','埋め込みできるエンジンフックが見つかりました。本編の最初の一文から原文を自動で隠します'],
+  '已开启隐藏：等 Hook 找到游戏文本流，推进一句后自动开始隐藏':['Hiding is on. Waiting for the hook to find the game’s text stream; hiding starts after you advance one line','非表示をオンにしました。フックがゲームのテキストストリームを見つけるのを待っています。一文進めると自動で開始します'],
+  '上次内嵌成功的设置已恢复，从第一句开始替换':['The settings that embedded last time are restored. Replacement starts from the first line','前回埋め込みに成功した設定を復元しました。最初の一文から置き換えます'],
+  '隐藏已关闭，约 3 秒后换下一句恢复原文':['Hiding is off. The original text returns from the next line in about 3 seconds','非表示をオフにしました。約 3 秒後、次の一文から原文に戻ります'],
+  '隐藏已恢复，约 3 秒后从下一句开始生效':['Hiding is back on. It takes effect from the next line in about 3 seconds','非表示を再開しました。約 3 秒後、次の一文から有効になります'],
+  '准备隐藏，先推进一句检查原文位置':['Getting ready to hide. Advance one line first to check where the original text is','非表示の準備中です。先に一文進めて原文の位置を確認します'],
+  '原文已隐藏：游戏的字由 MeguLit 在原位重画':['Original text hidden: MeguLit redraws the game’s text in place','原文を非表示にしました。ゲームの文字は MeguLit が元の位置に描き直します'],
+  '这部游戏的文字特效和隐藏原文冲突，已自动改为只显示译文':['This game’s text effects conflict with hiding the original text, so only the translation is shown','このゲームの文字演出は原文の非表示と両立しないため、訳文のみの表示に切り替えました'],
   '当前已发现的文本流未提供内嵌，暂用「Hook 读取 + OCR 遮盖原文」':['The currently discovered streams do not expose embedding; temporarily using Hook capture and OCR cover','検出済みのストリームに埋め込み機能がないため、Hook 読み取りと OCR カバーを暫定使用中'],
   '自动：只读取台词 + OCR 遮盖原文（当前已发现的文本流没有提供内嵌）':['Auto: Hook capture + OCR cover (currently discovered streams do not expose embedding)','自動：Hook 読み取り + OCR カバー（検出済みストリームに埋め込み機能なし）'],
   '此功能由':['This feature was created by','この機能の作者：'],'创作':['',''],'bilibili：':['bilibili:','bilibili：'],
@@ -115,12 +157,12 @@
    'スライダーで即時プレビュー'],'取消':['Cancel','キャンセル'],'保存并应用':['Save & apply','保存して適用'],'阅读设置':['Reading settings','読書設定'],
   '启用中文翻译':['Enable translation','翻訳を有効化'],'背景全透明（绑定游戏后固定开启）':['Fully transparent background (always on when bound to a game)','背景を完全透過（ゲーム連携中は常にオン）'],'翻译引擎':['Translation engine',
    '翻訳エンジン'],'API 地址':['API URL','API アドレス'],'模型名':['Model','モデル名'],'Azure 区域':['Azure region','Azure リージョン'],'DeepL 接口':['DeepL plan','DeepL プラン'],'结合前文翻译':['Use previous lines as context',
-   '前の文を文脈として使う'],'参考前几句':['Context lines','参照する前文の数'],'免费':['Free','無料'],'翻译 API':['Translation APIs','翻訳 API'],'大模型':['LLMs','大規模言語モデル'],'本地 / 离线':['Local / offline',
+   '前の文を文脈として使う'],'参考前几句':['Context lines','参照する前文の数'],'上下文已加长到 40 句，可在这里调':['Context is now 40 lines; adjust it here','文脈を 40 文に増やしました。ここで調整できます'],'免费':['Free','無料'],'翻译 API':['Translation APIs','翻訳 API'],'大模型':['LLMs','大規模言語モデル'],'本地 / 离线':['Local / offline',
    'ローカル / オフライン'],'Google 免费':['Google (free)','Google（無料）'],'GPT / OpenAI 兼容接口（自定义地址）':['GPT / OpenAI-compatible (custom URL)','GPT / OpenAI 互換（任意のURL）'],'ID:密钥':['ID:Secret',
    'ID:シークレット'],
   '普通窗口译文外观（高级）':['Normal-window translation style (advanced)','通常ウィンドウの訳文スタイル（詳細）'],'自定义译文字体与颜色':['Custom translation font & color','訳文のフォントと色'],'颜色跟随 MeguLit 主题':['Follow MeguLit theme color',
    'MeguLit テーマの色に合わせる'],'加粗中文':['Bold Chinese','中国語を太字'],'字体':['Font','フォント'],'字号（px）':['Size (px)','文字サイズ（px）'],'文字颜色':['Text color','文字色'],'日文设置':['Japanese text',
-   '日本語の設定'],'游戏字体':['Game fonts','ゲームフォント'],'中文设置':['Translation text','中国語の設定'],'注音设置':['Furigana','ふりがなの設定'],'颜色设置':['Colours','色の設定'],'行距与间距':['Line and gap spacing',
+   '日本語の設定'],'游戏字体':['Game fonts','ゲームフォント'],'菜单与界面':['Menus','メニュー'],'中文设置':['Translation text','中国語の設定'],'注音设置':['Furigana','ふりがなの設定'],'颜色设置':['Colours','色の設定'],'行距与间距':['Line and gap spacing',
    '行間と間隔'],'未读渐变起点（%）':['Unread gradient start (%)','未読グラデーション開始（%）'],'已读渐变起点（%）':['Read gradient start (%)','既読グラデーション開始（%）'],'已读文字颜色':['Read text color','既読テキストの色'],
    '屏幕上未能识别原文，已按可内嵌文本流开启隐藏':['The original text was not recognised on screen; hiding through the embeddable text stream instead','画面上で原文を認識できなかったため、埋め込み可能なテキストストリームで非表示にしました'],
    '将原等待符移到 MeguLit 句末':['Move the original wait marker to the MeguLit text end','元の待機マークを MeguLit の文末に移動'],'这两个开关一般不用开。只有像《素晴らしき日々》那样替换原文后，等待提示符一直在替换过的文字背景下面闪烁、影响阅读时，才推荐打开':['You normally do not need these two switches. Turn them on only when, as in Subahibi, the wait marker keeps blinking under the background of the replaced text after the original is replaced and gets in the way of reading',
@@ -150,7 +192,7 @@
   '中文紧随日文':['Continue Chinese after Japanese','中国語訳を日本語の後に続ける'],
   '显示内容':['Show','表示内容'],'日文＋假名／中文':['Japanese + furigana / Chinese','日本語＋ふりがな／中国語'],'仅日文＋假名':['Japanese + furigana only','日本語＋ふりがなのみ'],'仅中文 · 接近汉化版':['Chinese only · like a translation patch',
    '中国語のみ・翻訳パッチ風'],'文字阴影':['Text shadow','文字の影'],'细描边 · 适合复杂背景':['Thin outline · busy backgrounds','細い縁取り・複雑な背景向け'],'柔和阴影':['Soft shadow','柔らかい影'],'无阴影':['No shadow',
-   '影なし'],'字号跟随游戏窗口缩放':['Scale text with the game window','ゲームウィンドウに合わせて拡大縮小'],'行距与留白':['Spacing & padding','行間と余白'],'译文行距':['Translation line spacing','訳文の行間'],
+   '影なし'],'字号跟随游戏窗口缩放':['Scale text with the game window','ゲームウィンドウに合わせて拡大縮小'],'译文放不下时自动缩小':['Shrink the translation when it does not fit','収まらない訳文を自動で縮小'],'行距与留白':['Spacing & padding','行間と余白'],'译文行距':['Translation line spacing','訳文の行間'],
    '原文与译文间距':['Gap between original and translation','原文と訳文の間隔'],'译文间距':['Translation gap','訳文との間隔'],'译文换行宽度（0 = 跟随日文）':['Translation wrap width (0 = follow the Japanese)',
    '訳文の折り返し幅（0 = 日本語に合わせる）'],'左右留白':['Horizontal padding','左右の余白'],'上下留白':['Vertical padding','上下の余白'],'系统黑体':['SimHei (system)','SimHei（システム）'],'微软雅黑':['Microsoft YaHei',
    'Microsoft YaHei'],'宋体':['SimSun','SimSun'],'楷体':['KaiTi','KaiTi'],'游明朝':['Yu Mincho','游明朝'],'游黑体':['Yu Gothic','游ゴシック'],'跟随日文字体':['Same as Japanese font','日本語フォントと同じ'],
@@ -278,8 +320,8 @@ Object.assign(ZH,{"隐藏点击等待图标（绘制 Hook，仅支持已适配�
  function pattern(s){if(lang==='en')return null;for(const [re,zh,ja] of PATTERNS){const m=re.exec(s);if(m)return (lang==='zh'?zh:ja).replace(/\$(\d)/g,(_,i)=>{const v=m[Number(i)]??'';
   return Object.hasOwn(EN,v)?EN[v][lang==='zh'?0:1]:v;});}return null;}
  const LANGS=[['zh','中文'],['en','English'],['ja','日本語']];
- const KEY='tomoyo-ui-language';let lang='zh';try{const v=localStorage.getItem(KEY);if(LANGS.some(([k])=>k===v))lang=v;}catch{}
- const SKIP='.sentence-text,.tomoyo-cn-output,.tomoyo-selection-body,.tomoyo-ai-result,.tomoyo-local-entry,.lookup-tooltip,textarea,[contenteditable],script,style,code,[data-no-i18n]';
+ const KEY='megulit-ui-language';let lang='zh';try{const v=localStorage.getItem(KEY);if(LANGS.some(([k])=>k===v))lang=v;}catch{}
+ const SKIP='.sentence-text,.megulit-cn-output,.megulit-selection-body,.megulit-ai-result,.megulit-local-entry,.lookup-tooltip,textarea,[contenteditable],script,style,code,[data-no-i18n]';
  const source=new WeakMap(),shown=new WeakMap();
  const normalized=s=>s.replace(/\s+/g,' ').replace(/\.\.\./g,'…').trim().toLowerCase();
  const canonical=new Map([...Object.keys(EN),...Object.keys(ZH)].map(k=>[normalized(k),k]));
@@ -310,22 +352,36 @@ Object.assign(ZH,{"隐藏点击等待图标（绘制 Hook，仅支持已适配�
   return;}attrs(root);for(const e of root.querySelectorAll?.('[data-placeholder]')||[])attrs(e);const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,
   {acceptNode:n=>n.nodeType===1&&n.matches(SKIP)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});let n;while((n=w.nextNode()))n.nodeType===3?textNode(n):attrs(n);
   }
- let busy=false;const observer=new MutationObserver(list=>{if(busy)return;busy=true;try{for(const m of list){if(m.type==='characterData')textNode(m.target);else if(m.type==='attributes')attrs(m.target);
-  else for(const n of m.addedNodes)walk(n);}placePicker();}finally{busy=false;}});
+ let busy=false;const observer=new MutationObserver(list=>{if(busy)return;busy=true;try{
+  const added=new Set();
+  for(const m of list){
+   if(m.type==='characterData')textNode(m.target);
+   else if(m.type==='attributes')attrs(m.target);
+   else for(const n of m.addedNodes)if(n.isConnected)added.add(n);
+  }
+  // Menu sections are moved into their final tabs before this batch arrives.
+  // Walk each attached subtree once, including its moved fields and text.
+  for(const n of added){
+   let parent=n.parentNode;
+   while(parent&&!added.has(parent))parent=parent.parentNode;
+   if(!parent)walk(n);
+  }
+  placePicker();
+ }finally{busy=false;}});
  function start(){walk(document.body);observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:ATTRS});document.documentElement.lang=lang==='zh'?'zh-CN':lang;
   placePicker();}
  function setLang(v){if(!LANGS.some(([k])=>k===v))return;lang=v;try{localStorage.setItem(KEY,v);}catch{}document.documentElement.lang=v==='zh'?'zh-CN':v;busy=true;
-  try{walk(document.body);}finally{busy=false;}for(const b of document.querySelectorAll('.tome-pick'))syncPick(b);for(const l of document.querySelectorAll('[data-tome-lang-label]'))l.textContent=LABEL[v];
-  dispatchEvent(new Event('tome-language-change'));}
+  try{walk(document.body);}finally{busy=false;}for(const b of document.querySelectorAll('.megulit-pick'))syncPick(b);for(const l of document.querySelectorAll('[data-megulit-lang-label]'))l.textContent=LABEL[v];
+  dispatchEvent(new Event('megulit-language-change'));}
  const LABEL={zh:'界面语言',en:'Language',ja:'表示言語'};
- // Custom dropdown that matches Tomoyo's own select (the native one renders a grey system list).
+ // Custom dropdown that matches MeguLit's own select (the native one renders a grey system list).
  function picker(){
-  const box=document.createElement('div');box.className='tome-pick';box.dataset.tomeLang='1';box.dataset.noI18n='';
-  const btn=document.createElement('button');btn.type='button';btn.className='tome-pick-btn';btn.setAttribute('aria-haspopup','listbox');btn.setAttribute('aria-expanded',
+  const box=document.createElement('div');box.className='megulit-pick';box.dataset.megulitLang='1';box.dataset.noI18n='';
+  const btn=document.createElement('button');btn.type='button';btn.className='megulit-pick-btn';btn.setAttribute('aria-haspopup','listbox');btn.setAttribute('aria-expanded',
    'false');
   const cur=document.createElement('span');const chev=document.createElementNS('http://www.w3.org/2000/svg','svg');chev.setAttribute('viewBox','0 0 24 24');chev.innerHTML='<path d="m6 9 6 6 6-6"/>';
    btn.append(cur,chev);
-  const list=document.createElement('ul');list.className='tome-pick-list';list.setAttribute('role','listbox');list.hidden=true;
+  const list=document.createElement('ul');list.className='megulit-pick-list';list.setAttribute('role','listbox');list.hidden=true;
   for(const [k,t] of LANGS){const li=document.createElement('li');li.setAttribute('role','option');li.dataset.value=k;li.tabIndex=-1;li.innerHTML='<span></span><svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>';
    li.firstChild.textContent=t;li.onclick=()=>{close();setLang(k);btn.focus();};li.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();li.click();
    }else if(e.key==='ArrowDown'){e.preventDefault();(li.nextElementSibling||list.firstElementChild).focus();}else if(e.key==='ArrowUp'){e.preventDefault();(li.previousElementSibling||list.lastElementChild).focus();
@@ -338,57 +394,58 @@ Object.assign(ZH,{"隐藏点击等待图标（绘制 Hook，仅支持已适配�
   btn.onclick=()=>list.hidden?open():close();btn.onkeydown=e=>{if(e.key==='ArrowDown'){e.preventDefault();open();}};
   box.append(btn,list);syncPick(box);return box;
  }
- function syncPick(box){const t=(LANGS.find(([k])=>k===lang)||LANGS[0])[1];box.querySelector('.tome-pick-btn span').textContent=t;for(const li of box.querySelectorAll('li'))li.setAttribute('aria-selected',
+ function syncPick(box){const t=(LANGS.find(([k])=>k===lang)||LANGS[0])[1];box.querySelector('.megulit-pick-btn span').textContent=t;for(const li of box.querySelectorAll('li'))li.setAttribute('aria-selected',
   String(li.dataset.value===lang));}
- // Tomoyo Settings > General: add a row above "Theme"; MeguLit menu > 外观: add a row at the top.
- function findText(src){const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode()))if((source.get(n)??n.nodeValue).trim()===src)return n;
+ // MeguLit Settings > General: add a row above "Theme"; MeguLit menu > 外观: add a row at the top.
+ function findText(root,src){const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode()))if((source.get(n)??n.nodeValue).trim()===src)return n;
   return null;}
  function placePicker(){
-  if(!document.querySelector('.tome-lang-row')){const theme=findText('Theme'),user=findText('Username');
+  const settings=document.querySelector('.settings-page');
+  if(settings&&!settings.querySelector('.megulit-lang-row')){const theme=findText(settings,'Theme'),user=findText(settings,'Username');
    if(theme&&user){let a=theme.parentElement;while(a&&!a.contains(user))a=a.parentElement;if(a){let row=theme.parentElement;while(row.parentElement!==a)row=row.parentElement;
-    const mine=document.createElement(row.tagName);mine.className=row.className+' tome-lang-row';mine.dataset.noI18n='';const label=document.createElement('span');
-     label.dataset.tomeLangLabel='';label.textContent=LABEL[lang];const first=row.firstElementChild;if(first)label.className=first.className;mine.append(label,picker());
+    const mine=document.createElement(row.tagName);mine.className=row.className+' megulit-lang-row';mine.dataset.noI18n='';const label=document.createElement('span');
+     label.dataset.megulitLangLabel='';label.textContent=LABEL[lang];const first=row.firstElementChild;if(first)label.className=first.className;mine.append(label,picker());
      a.insertBefore(mine,row);}}}
   // Alt+T: the language picker lives on the About page (user, 2026-11-02), not among the appearance settings.
-  const misc=document.querySelector('.tomoyo-cn-dialog [data-menu-category=about]')||document.querySelector('.tomoyo-cn-dialog [data-menu-category=misc]');
-  for(const old of document.querySelectorAll('.tomoyo-cn-dialog .tome-lang-misc'))if(misc&&!misc.contains(old))old.remove();
-  if(misc&&!misc.querySelector('.tome-lang-misc')){const box=document.createElement('label');box.className='tome-lang-misc';box.dataset.noI18n='';const t=document.createElement('span');
-   t.dataset.tomeLangLabel='';t.textContent=LABEL[lang];box.append(t,picker());misc.prepend(box);}
+  const misc=document.querySelector('.megulit-cn-dialog [data-menu-category=about]')||document.querySelector('.megulit-cn-dialog [data-menu-category=misc]');
+  for(const old of document.querySelectorAll('.megulit-cn-dialog .megulit-lang-misc'))if(misc&&!misc.contains(old))old.remove();
+  if(misc&&!misc.querySelector('.megulit-lang-misc')){const box=document.createElement('label');box.className='megulit-lang-misc';box.dataset.noI18n='';const t=document.createElement('span');
+   t.dataset.megulitLangLabel='';t.textContent=LABEL[lang];box.append(t,picker());misc.prepend(box);}
  }
  const style=document.createElement('style');style.textContent=`
  .logo:has(> img[src="/tomoyo_full.png"]){display:none!important}
  /* No spin arrows on number fields anywhere; just type the number. */
  input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none!important;margin:0}
  input[type=number]{-moz-appearance:textfield;appearance:textfield}
- .tome-speaker-pick{display:flex;gap:8px;align-items:center;margin-top:8px}
- .tome-speaker-select{flex:1;min-width:0;margin:0!important}
- .tome-speaker-pick:has(.tome-speaker-select[hidden]){margin-top:0}
- .tome-speaker-try{flex:none;margin:0!important;padding:8px 14px!important;border-radius:8px!important;white-space:nowrap;font-weight:600}
- .tome-speaker-hint{display:block;margin:-6px 0 10px;font-size:12px;line-height:1.6;color:var(--theme-textSecondary,#999)}
+ .megulit-speaker-pick{display:flex;gap:8px;align-items:center;margin-top:8px}
+ .megulit-speaker-select{flex:1;min-width:0;margin:0!important}
+ .megulit-speaker-pick:has(.megulit-speaker-select[hidden]){margin-top:0}
+ .megulit-speaker-try{flex:none;margin:0!important;padding:8px 14px!important;border-radius:8px!important;white-space:nowrap;font-weight:600}
+ .megulit-speaker-hint{display:block;margin:-6px 0 10px;font-size:12px;line-height:1.6;color:var(--theme-textSecondary,#999)}
  /* Statistics page: let numbers and labels adapt to the window instead of being cut with "…". */
  .stat-grid.svelte-d07ngg{grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))!important}
  .stat-value.svelte-d07ngg{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;overflow-wrap:anywhere;font-size:clamp(1.05rem,1.7vw,1.5rem)!important}
  .stat-label.svelte-d07ngg,.profile-stat.svelte-d07ngg .meta-label,.profile-stat.svelte-d07ngg .meta-value{white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
  .center-value.svelte-1w3qdrw{overflow:visible!important;text-overflow:clip!important;font-size:clamp(1rem,1.6vw,1.45rem)!important}
  .cover-title.svelte-d07ngg,.mb-title.svelte-d07ngg{white-space:normal!important;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
- .tome-lang-row{display:flex;align-items:center;justify-content:space-between}
- .tome-pick{position:relative;min-width:160px}
- .tome-pick-btn{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:9px 12px 9px 14px;border-radius:10px;border:1px solid var(--theme-border,#3a3a40);background:var(--theme-surface,#16161a);color:var(--theme-text,#eee);font-size:14px;font-weight:600;cursor:pointer;transition:border-color .15s}
- .tome-pick-btn:hover,.tome-pick.open .tome-pick-btn{border-color:color-mix(in srgb,var(--theme-text,#eee) 30%,transparent)}
- .tome-pick-btn:focus-visible{outline:2px solid var(--theme-primary,#e0495a);outline-offset:2px}
- .tome-pick-btn svg{width:14px;height:14px;fill:none;stroke:var(--theme-textSecondary,#aaa);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
- .tome-pick.open .tome-pick-btn svg{transform:rotate(180deg)}
- .tome-pick-list{position:absolute;top:calc(100% + 6px);right:0;left:0;z-index:2000;margin:0;padding:5px;list-style:none;border-radius:12px;border:1px solid var(--theme-border,#3a3a40);background:var(--theme-surface,#16161a);box-shadow:0 14px 34px rgba(0,0,0,.45)}
- .tome-pick-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;font-size:14px;color:var(--theme-text,#eee);cursor:pointer;outline:none;white-space:nowrap}
- .tome-pick-list li:hover,.tome-pick-list li:focus{background:color-mix(in srgb,var(--theme-text,#eee) 8%,transparent)}
- .tome-pick-list li[aria-selected=true]{background:color-mix(in srgb,var(--theme-primary,#e0495a) 16%,transparent);color:var(--tome-picture-accent,var(--theme-primary,#e0495a));font-weight:700}
- .tome-pick-list li svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
- .tome-pick-list li[aria-selected=true] svg{visibility:visible}
- .tome-lang-misc{display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 14px!important}`;
+ .megulit-lang-row{display:flex;align-items:center;justify-content:space-between}
+ .megulit-pick{position:relative;min-width:160px}
+ .megulit-pick-btn{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:9px 12px 9px 14px;border-radius:10px;border:1px solid var(--theme-border,#3a3a40);background:var(--theme-surface,#16161a);color:var(--theme-text,#eee);font-size:14px;font-weight:600;cursor:pointer;transition:border-color .15s}
+ .megulit-pick-btn:hover,.megulit-pick.open .megulit-pick-btn{border-color:color-mix(in srgb,var(--theme-text,#eee) 30%,transparent)}
+ .megulit-pick-btn:focus-visible{outline:2px solid var(--theme-primary,#e0495a);outline-offset:2px}
+ .megulit-pick-btn svg{width:14px;height:14px;fill:none;stroke:var(--theme-textSecondary,#aaa);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+ .megulit-pick.open .megulit-pick-btn svg{transform:rotate(180deg)}
+ .megulit-pick-list{position:absolute;top:calc(100% + 6px);right:0;left:0;z-index:2000;margin:0;padding:5px;list-style:none;border-radius:12px;border:1px solid var(--theme-border,#3a3a40);background:var(--theme-surface,#16161a);box-shadow:0 14px 34px rgba(0,0,0,.45)}
+ .megulit-pick-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;font-size:14px;color:var(--theme-text,#eee);cursor:pointer;outline:none;white-space:nowrap}
+ .megulit-pick-list li:hover,.megulit-pick-list li:focus{background:color-mix(in srgb,var(--theme-text,#eee) 8%,transparent)}
+ .megulit-pick-list li[aria-selected=true]{background:color-mix(in srgb,var(--theme-primary,#e0495a) 16%,transparent);color:var(--megulit-picture-accent,var(--theme-primary,#e0495a));font-weight:700}
+ .megulit-pick-list li svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
+ .megulit-pick-list li[aria-selected=true] svg{visibility:visible}
+ .megulit-lang-misc{display:flex!important;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 14px!important}`;
  (document.head||document.documentElement).appendChild(style);
  // Original (untranslated) text of an element, so other scripts can find UI by its source wording.
  const srcText=el=>{let t='';const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode()))t+=source.get(n)??n.nodeValue;return t.trim();
   };
- window.__tomeI18n={set:setLang,get:()=>lang,src:srcText,EN,ZH};
+ window.__megulitI18n={set:setLang,get:()=>lang,src:srcText,EN,ZH};
  if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
 })();

@@ -7,11 +7,31 @@ const online = require('./online.cjs');
 const local = require('./source/local.cjs');
 const wenku = require('./source/wenku.cjs');
 const bookSite = require('./source/book-site.cjs');
+const publicCatalog = require('./source/catalogs.cjs');
+const websites = require('./source/websites.cjs');
 const downloads = require('./source/downloads.cjs');
+const storage = require('./source/storage.cjs');
+const explorer = require('../../core/explorer.cjs');
+const { once } = require('node:events');
 const annotate = require('./annotate.cjs');
+const bilingual = require('./bilingual.cjs');
+const webnovel = require('./webnovel/index.cjs');
 
 const SOURCES = new Map([['local', local], ['wenku', wenku], ['book-site', bookSite]]);
 const source = id => SOURCES.get(String(id || 'local')) || local;
+
+function pdfBattery() {
+  if (process.platform!=='win32') return {percent:null};
+  const {execFile}=require('node:child_process');
+  const script='Get-CimInstance Win32_Battery -OperationTimeoutSec 3 | Select-Object -First 1 -ExpandProperty EstimatedChargeRemaining';
+  return new Promise(resolve=>{
+    execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:5000,maxBuffer:4096},
+      (error,stdout)=>{
+        const text=String(stdout||'').trim(), percent=Number(text);
+        resolve({percent:!error&&/^\d{1,3}$/.test(text)&&percent<=100?percent:null});
+      });
+  });
+}
 
 async function dispatch(request, ctx) {
   const { db, root, runtime } = ctx;
@@ -20,41 +40,73 @@ async function dispatch(request, ctx) {
   switch (String(request.action || '')) {
     case 'novel_shelf': {
       const shelf = library.shelf(db, root);
-      online.resume(root, runtime, shelf.books.map(book => book.id));
+      // Metadata for private libraries comes from their own catalog. Local imports retain normal enrichment.
+      const versions = book => (book.editions || [book]).filter(edition => edition.source !== 'hosted').map(edition => edition.id);
+      online.resume(root, runtime, shelf.books.filter(book => book.source !== 'hosted').map(book => book.id));
+      online.classify(root, runtime, shelf.books.flatMap(versions));
+      for (const book of shelf.books) book.classificationPending = versions(book).some(id => online.classifying(root, runtime, id));
+      websites.resume(root, runtime);
       return { ...shelf, flowSettings: flowSettings.read(root) };
     }
-    case 'novel_scan': {
-      const files = library.scanFolder(String(request.folder || ''));
-      if (!files.length) throw Error('NOVEL_SCAN_EMPTY');
-      return { folder: String(request.folder || ''), files };
-    }
-    case 'novel_import': {
-      const result = await library.importFiles(root, db, request.paths);
-      online.schedule(root, runtime, result.imported.map(book => book.id));
-      return result;
-    }
+    case 'novel_scan':
+      return require('./import-folders.cjs').scanSelection(root, request);
+    case 'novel_import':
+      return require('./import-folders.cjs').importBooks(ctx, request.paths);
+    case 'novel_import_folders':
+      return require('./import-folders.cjs').manage(request, ctx);
+    case 'novel_hosted_library':
+      return require('./hosted/index.cjs').dispatch(request, ctx);
+    case 'novel_picture_page':
+      return require('./picture-pages.cjs').page(ctx, String(request.id || ''), request.page);
     case 'novel_detail': {
       const id = String(request.id || '');
       if (request.preview === true) return library.preview(db, root, id);
       if (request.onlineOnly === true) {
-        if (!db.prepare("SELECT id FROM novels WHERE id=? AND status='active'").get(id)) throw Error('NOVEL_NOT_FOUND');
-        return { book: library.onlineDetails(root, id) };
+        const row = db.prepare("SELECT id, cover FROM novels WHERE id=? AND status='active'").get(id);
+        if (!row) throw Error('NOVEL_NOT_FOUND');
+        const book = library.onlineDetails(root, id);
+        return { book: { ...book, cover: library.bookCover(root, row, book.online, book.onlineLookup) } };
       }
       const detail = library.detail(db, root, id);
-      online.schedule(root, runtime, [id], true);
+      if (!['hosted-preview', 'hosted'].includes(detail.book.source)) online.schedule(root, runtime, [id], true);
       detail.book.onlineLookup = library.lookupState(root, id);
+      if (detail.editions.length > 1) void bilingual.prepare(db, root, id, detail.editions);
       return detail;
     }
     case 'novel_image':
       return library.image(root, String(request.id || ''), request.name);
+    case 'novel_reveal_file': {
+      const file = library.sourceFile(db, root, String(request.id || ''));
+      try { await once(explorer.reveal(file), 'spawn'); }
+      catch { throw Error('NOVEL_OPEN_LOCATION_FAILED'); }
+      return { opened: true };
+    }
+    case 'novel_download_settings': {
+      if (request.operation === 'save') return storage.saveSettings(root, request.directory);
+      if (request.operation === 'open') {
+        const directory = storage.directoryForDownload(root);
+        try { await once(explorer.open(directory), 'spawn'); }
+        catch { throw Error('NOVEL_OPEN_LOCATION_FAILED'); }
+        return { opened: true };
+      }
+      return storage.settings(root);
+    }
+    case 'novel_pdf_cover_save':
+      return library.savePdfCover(db, root, String(request.id || ''), request.data);
     case 'novel_pdf':
       return library.pdfRange(db, root, String(request.id || ''), request);
+    case 'novel_pdf_battery':
+      return pdfBattery();
+    case 'novel_comic_ocr':
+      return require('./comic.cjs').pageText(db, root, request);
+    case 'novel_website_sources':
+      return websites.dispatch(request, ctx);
     case 'novel_source_config':
       return bookSite.configuration(request, ctx);
     case 'novel_source_open':
       return bookSite.openSite(request, ctx);
     case 'novel_source_cover':
-      return bookSite.cover(request, ctx);
+      return ['bangumi', 'openlibrary'].includes(request.source) ? publicCatalog.cover(request, ctx) : bookSite.cover(request, ctx);
     case 'novel_source_detail':
       return bookSite.detail(request, ctx);
     case 'novel_source_download_start':
@@ -64,20 +116,35 @@ async function dispatch(request, ctx) {
     case 'novel_source_import': {
       const result = await bookSite.download(request, ctx);
       online.schedule(root, runtime, result.imported.map(book => book.id));
+      const incoming = new Set(result.imported.map(book => book.id));
+      if (incoming.size) for (const group of library.editionGroups(db, root)) {
+        if (group.length < 2 || !group.some(book => incoming.has(book.id))) continue;
+        const original = group.find(book => /^(?:ja|jpn)/i.test(book.languages));
+        if (original) void bilingual.prepare(db, root, original.id, group);
+      }
       return result;
     }
-    case 'novel_chapter':
-      return library.chapter(db, root, String(request.id || ''), request.index);
+    case 'novel_chapter': {
+      const id = String(request.id || '');
+      return annotate.withSourceRuby(db, id, library.chapter(db, root, id, request.index),
+        request.includeRuby === true ? root : undefined);
+    }
+    case 'novel_bilingual':
+      return bilingual.chapter(db, root, String(request.id || ''), request.index);
     case 'novel_find':
       return library.findInBook(db, root, String(request.id || ''), request);
     case 'novel_online_search':
-      return online.search(db, runtime, String(request.id || ''), request);
+      return online.search(db, runtime, String(request.id || ''), request, root);
+    case 'novel_online_bangumi_retry':
+      return online.retryBangumi(db, root, runtime, String(request.id || ''));
     case 'novel_online_save':
       return online.save(db, root, runtime, String(request.id || ''), request);
     case 'novel_online_clear':
       return online.clear(db, root, String(request.id || ''), request);
     case 'novel_online_reviews':
       return online.reviews(db, root, runtime, String(request.id || ''), request);
+    case 'novel_category_save':
+      return { classification: require('./classification.cjs').saveManual(db, root, String(request.id || ''), String(request.kind || '')) };
     case 'novel_remove':
       return library.remove(db, root, String(request.id || ''));
     case 'novel_progress':
@@ -90,8 +157,14 @@ async function dispatch(request, ctx) {
       return library.addBookmark(db, String(request.id || ''), request);
     case 'novel_bookmark_remove':
       return library.removeBookmark(db, String(request.id || ''), request.bookmarkId);
+    case 'novel_history_cover':
+      return { cover: library.historyCover(db, root, String(request.id || '')) };
+    case 'novel_history_status':
+      return { enabled: require('./history.cjs').enabled(root) };
     case 'novel_event':
-      return library.recordEvent(db, String(request.id || ''), request);
+      return request.history
+        ? require('./history.cjs').recordBatch(db, root, request)
+        : library.recordEvent(db, String(request.id || ''), request);
     case 'novel_excerpts':
       return library.excerpts(db, String(request.id || ''));
     case 'novel_excerpt_add':
@@ -102,17 +175,55 @@ async function dispatch(request, ctx) {
       return library.removeExcerpt(db, String(request.id || ''), request.excerptId);
     /* 注音与点读：走 runtime 的 Sudachi + JMdict（services/novel/annotate.cjs） */
     case 'novel_annotate':
-      return annotate.chapter(root, ctx.runtime, String(request.id || ''), request.index);
+      return annotate.chapter(root, runtime, String(request.id || ''), request.index, db, request.range);
     case 'novel_lookup':
       return annotate.lookup(root, db, ctx.runtime, request);
     case 'novel_save_word':
       return annotate.save(root, db, ctx.runtime, request);
+    /* 内置网文书源与日中对照（services/novel/webnovel/） */
+    case 'novel_web_config':
+      return webnovel.config(root, request);
+    case 'novel_web_test':
+      return webnovel.test(root, request);
+    case 'novel_web_search': {
+      const result = await webnovel.search(root, request, ctx.web);
+      for (const item of result.items) item.shelfId = library.remoteBook(db, item.source, item.id);
+      return result;
+    }
+    case 'novel_web_work': {
+      const result = await webnovel.work(root, request, ctx.web);
+      if (result.ja) result.shelfId = library.syncRemote(db, 'syosetu', result.ja);
+      return result;
+    }
+    case 'novel_web_shelf': {
+      const bookId = library.addRemote(db, await webnovel.shelfEntry(root, request, ctx.web));
+      online.schedule(root, runtime, [bookId]);
+      return { bookId };
+    }
+    case 'novel_web_pair':
+      return webnovel.pair(root, request);
+    case 'novel_web_chapter':
+      return webnovel.chapter(root, request, { runtime });
+    case 'novel_web_open':
+      return webnovel.open(request);
     case 'novel_source_test':
       return pick().test(request, ctx);
     case 'novel_discover':
-      return pick().discover(request, ctx);
-    case 'novel_search':
-      return pick().search(request, ctx);
+    case 'novel_search': {
+      if (['bangumi', 'openlibrary'].includes(request.source)) return publicCatalog.discover(request.source, request, ctx);
+      if (request.source !== 'auto') return request.action === 'novel_search' ? pick().search(request, ctx) : pick().discover(request, ctx);
+      const targets = ['book-site', 'bangumi', 'openlibrary'];
+      const start = Math.max(0, targets.indexOf(request.preferred));
+      let first;
+      for (const provider of targets.slice(start)) {
+        const result = provider === 'book-site' ? await bookSite.discover(request, ctx) : await publicCatalog.discover(provider, request, ctx);
+        result.provider = provider;
+        if (!result.error) return first?.error && first.error !== 'BOOK_SITE_UNCONFIGURED'
+          ? { ...result, fallbackError: first.error } : result;
+        if (!first) first = result;
+      }
+      return first;
+    }
     default:
       throw Error('UNKNOWN_ACTION');
   }

@@ -7,10 +7,10 @@
 // C# 5 only (the .NET Framework csc that ships with Windows).
 using System;using System.Collections.Generic;using System.Drawing;using System.Drawing.Imaging;using System.Runtime.InteropServices;
 public static class GameCapture{
- [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr hwnd,IntPtr dc,uint flags);
- [DllImport("user32.dll")]static extern IntPtr GetDC(IntPtr hwnd);
+ [DllImport("user32.dll",SetLastError=true)]static extern bool PrintWindow(IntPtr hwnd,IntPtr dc,uint flags);
+ [DllImport("user32.dll",SetLastError=true)]static extern IntPtr GetDC(IntPtr hwnd);
  [DllImport("user32.dll")]static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
- [DllImport("gdi32.dll")]static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr src,int sx,int sy,int rop);
+ [DllImport("gdi32.dll",SetLastError=true)]static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr src,int sx,int sy,int rop);
  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
  [DllImport("user32.dll")]static extern bool GetGUIThreadInfo(uint thread,ref GuiInfo info);
  [DllImport("user32.dll")]static extern bool IsIconic(IntPtr hwnd);
@@ -34,7 +34,8 @@ public static class GameCapture{
  // way but do not move Accepted: readers in parallel (the wait marker's part every frame, a slower whole read for a saved
  // picture) do not void each other, and ProvenAt never moves back. Round and VoteId only say which freeze vote is current: a
  // vote counts for its round when no newer vote started. Dropped: Drop() removed this window; reads under way change nothing.
- sealed class Choice{public bool Proven,Blind,Dropped;public int Votes;public DateTime Printed,ProvenAt;public bool HasSig,Frozen;public int Sig,Round,VoteId,FrozenVotes;public long NextTicket,Accepted;public DateTime SigAt,VoteAfter;public int[] Screen;public Bitmap Last;public DateTime LastAt;}
+ internal enum EvidenceBackend { BitBlt, PrintWindow, WGC }
+ sealed class Choice{public EvidenceBackend Evidence;public bool Proven,Blind,Dropped;public int Votes;public DateTime Printed,ProvenAt;public bool HasSig,Frozen;public int Sig,Round,VoteId,FrozenVotes;public long NextTicket,Accepted;public DateTime SigAt,VoteAfter;public int[] Screen;public Bitmap Last;public DateTime LastAt;}
  // 2026-11-21 (user, Aokana: 「画面都切换了译文还存在上一句」): a Unity window gave BitBlt one old picture for the whole session
  // (not blank, so it counted as proven) while the screen showed the game moving on; every scene and box check compared that
  // picture with itself. A BitBlt picture that has not changed for FreezeMs is checked against the screen while the game is in
@@ -48,6 +49,12 @@ public static class GameCapture{
  // sets it (OwnCover.cs); GameStyleProbe and the test harnesses build this file alone and leave it unset.
  public static Func<IntPtr,int,int,List<Rectangle>> OwnParts;
  static void Drop(){foreach(var o in Choices.Values){o.Dropped=true;Release(o);}Choices.Clear();}
+ internal static EvidenceBackend PreferredEvidence(IntPtr window){
+  lock(Gate){Choice c;return Choices.TryGetValue(window,out c)?c.Evidence:EvidenceBackend.BitBlt;}
+ }
+ internal static void RememberEvidence(IntPtr window,EvidenceBackend backend){
+  lock(Gate){Choice c;if(Choices.TryGetValue(window,out c))c.Evidence=backend;}
+ }
  static long TakeTicket(IntPtr hwnd,out Choice c){
   lock(Gate){if(!Choices.TryGetValue(hwnd,out c)){if(Choices.Count>16)Drop();c=new Choice();Choices[hwnd]=c;}return ++c.NextTicket;}
  }
@@ -92,11 +99,18 @@ public static class GameCapture{
  // use BitBlt only, never PrintWindow. A blank read is kept only for a window BitBlt has already shown (a dark scene is
  // dark); otherwise the round is skipped (Skipped). PrintWindow stays for one-off reads the user asks for.
  public static bool BltOnly(IntPtr hwnd,Bitmap image){
-  Skipped=false;FromScreen=false;if(Busy(hwnd)){Skipped=true;return false;}
+  PlainBlt=false;Skipped=false;FromScreen=false;if(Busy(hwnd)){Skipped=true;return false;}
   Choice c;long ticket=TakeTicket(hwnd,out c);
-  if(!Blt(hwnd,image)){Skipped=true;return false;}
-  if(!Blank(image)){bool f;if(AcceptBlt(c,ticket,Signature(image),DateTime.UtcNow,(r,v)=>FreezeVote(hwnd,image,c,r,v),out f))return true;Skipped=true;return false;}
-  if(KeepBlank(hwnd,c,ticket))return true;Skipped=true;return false;
+  if(!Blt(hwnd,image))return false;
+  if(!Blank(image)){bool f;if(AcceptBlt(c,ticket,Signature(image),DateTime.UtcNow,(r,v)=>FreezeVote(hwnd,image,c,r,v),out f))return true;return false;}
+  if(KeepBlank(hwnd,c,ticket))return true;Skipped=!Current(hwnd,c,ticket);PlainBlt=!Skipped&&!c.Frozen;return false;
+ }
+ // Only a busy window or an overtaken read is a cancellation. A failed BitBlt,
+ // blank unproven surface, or confirmed frozen frame counts toward the cooldown.
+ public static bool ScheduledBlt(IntPtr hwnd,Bitmap image){
+  if(BltOnly(hwnd,image))return true;
+  if(Skipped)throw new OperationCanceledException();
+  return false;
  }
  // A blank BitBlt picture is delivered only for a window BitBlt has shown and that is not frozen, with a ticket not overtaken.
  static bool KeepBlank(IntPtr hwnd,Choice c,long ticket){
@@ -145,7 +159,15 @@ public static class GameCapture{
  // picture was seen non-blank within PartProofMs (a plain spot of the text box); otherwise the whole client area is read
  // as before, so a black fade or a window BitBlt cannot see behaves exactly like Into (skipped, PrintWindow rules).
  const int PartProofMs=400;
+ // When the bridge publishes a scheduled observation, all partial detectors
+ // inspect that same frame. User-initiated calibration calls Part directly.
+ [ThreadStatic] public static Bitmap Observation;
  public static bool Part(IntPtr hwnd,Bitmap image,Rectangle part,int clientW,int clientH,uint printFlags){
+  if(Observation!=null){
+   bool full=image.Width==clientW&&image.Height==clientH;
+   using(var g=Graphics.FromImage(image))g.DrawImage(Observation,new Rectangle(full?part.X:0,full?part.Y:0,part.Width,part.Height),part,GraphicsUnit.Pixel);
+   return true;
+  }
   bool whole=image.Width==clientW&&image.Height==clientH;int dx=whole?part.X:0,dy=whole?part.Y:0;
   Skipped=false;FromScreen=false;if(Busy(hwnd)){Skipped=true;return false;}
   if(part.Width<1||part.Height<1||part.X<0||part.Y<0||part.Right>clientW||part.Bottom>clientH||(!whole&&(image.Width<part.Width||image.Height<part.Height)))return false;
@@ -236,6 +258,48 @@ public static class GameCapture{
  // Share of sampled points whose colour differs by more than 72 (sum over R, G, B), as BlindVote counts them; points left out
  // (-1) on either side are not counted, and with fewer than half of them left it is -1 (cannot tell).
  static double Apart(int[] a,int[] b){int n=0,open=0;for(int i=0;i<a.Length;i++){if(a[i]<0||b[i]<0)continue;open++;if(Math.Abs((a[i]&255)-(b[i]&255))+Math.Abs((a[i]>>8&255)-(b[i]>>8&255))+Math.Abs((a[i]>>16&255)-(b[i]>>16&255))>72)n++;}return open*2<a.Length?-1:n/(double)open;}
+ /* 2026-12-03 魔法少女ノ魔女裁判 (Unity, measured live): BitBlt from this window's DC returns the picture of the first read and never
+    another one: with the title screen read first, it was still the title screen two dialogue lines later, while Windows.Graphics.Capture
+    and the screen showed the current line. A still scene whose text alone changes is under FreezeVote's thresholds, so a process that
+    reads only now and then (GameStyleProbe: three reads per calibration) never finds it out. WGC reads the window's own surface from
+    DWM: current, and without the windows that cover it. The helper sits beside the caller (native/wgcshot) and crops to the client
+    area, the coordinate space of the GDI reads. null: frame holds the picture; else why not. */
+ /* 2026-12-03: where the helper's time goes. When set, the helper appends every stage it reaches to this file at once (--stages) and
+    the wait here adds its own line (`caller <ms>`, or `caller-gave-up <ms>` when the helper was stopped), so whoever waits for this
+    read can say how far it got even when no answer comes. */
+ public static string WgcStagesFile;
+ static void WgcStage(string line){if(String.IsNullOrEmpty(WgcStagesFile))return;try{System.IO.File.AppendAllText(WgcStagesFile,line+"\n");}catch{}}
+ public static string WgcInto(IntPtr window,Bitmap frame){
+  string exe=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MeguLitWgcShot.exe");
+  if(!System.IO.File.Exists(exe))return "helper missing";
+  string file=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"megulit-wgc-"+Guid.NewGuid().ToString("N")+".png");
+  try{
+   var waited=System.Diagnostics.Stopwatch.StartNew();
+   var start=new System.Diagnostics.ProcessStartInfo(exe,"--hwnd "+window.ToInt64()+" --method wgc --timeout-ms 2000 --out \""+file+"\""+(String.IsNullOrEmpty(WgcStagesFile)?"":" --stages \""+WgcStagesFile+"\"")){
+    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+   using(var process=System.Diagnostics.Process.Start(start)){
+    if(!process.WaitForExit(6000)){process.Kill();process.WaitForExit();WgcStage("caller-gave-up "+waited.ElapsedMilliseconds);return "helper timeout";}
+    WgcStage("caller "+waited.ElapsedMilliseconds);
+    string report=process.StandardOutput.ReadToEnd().Trim();
+    if(process.ExitCode!=0)return "exit="+process.ExitCode+" "+report;
+   }
+   using(var image=new Bitmap(file)){
+    if(image.Size!=frame.Size)return "client changed "+image.Width+"x"+image.Height;
+    using(var g=Graphics.FromImage(frame))g.DrawImageUnscaled(image,0,0);
+   }
+   return null;
+  }catch(System.ComponentModel.Win32Exception e){return "win32="+e.NativeErrorCode;}
+  finally{System.IO.File.Delete(file);}
+ }
+ /* The window's own picture for one read. userRead (a calibration the user starts, for a game whose profile sets capture.manualWindowPicture 'wgc'): Windows.Graphics.Capture first; without the
+    helper, or when it gives no picture (no WGC on this Windows, the window minimised or on a hidden desktop, a blank frame), and for
+    every other read, the window DC as before (Into, no screen fallback). Returns which read gave the picture, null when none did. */
+ public static string WindowPicture(IntPtr hwnd,Bitmap image,bool userRead){
+  string wgc=userRead?WgcInto(hwnd,image):null;
+  if(userRead&&wgc==null&&!Blank(image))return "wgc";
+  if(!Into(hwnd,image,3,false))return null;
+  return userRead?"window-dc (wgc: "+(wgc??"blank")+")":"window-dc";
+ }
  // Calibration only: after the renderer acknowledges its reader/menu are hidden, prefer what the user actually sees.
  public static bool ScreenInto(IntPtr hwnd,Bitmap image){
   Skipped=false;Choice c;long ticket=TakeTicket(hwnd,out c);
@@ -248,9 +312,31 @@ public static class GameCapture{
   try{using(var g=Graphics.FromImage(image)){IntPtr dc=g.GetHdc();try{if(!BitBlt(dc,0,0,image.Width,image.Height,screen,origin.X,origin.Y,0x00CC0020))return false;}finally{g.ReleaseHdc(dc);}}}finally{ReleaseDC(IntPtr.Zero,screen);}
   return !Blank(image);
  }
+ [ThreadStatic] internal static bool BltReturned,PlainBlt;
+ [ThreadStatic] internal static int BltError;
  static bool Blt(IntPtr hwnd,Bitmap image){
-  using(var g=Graphics.FromImage(image)){IntPtr dest=g.GetHdc(),src=GetDC(hwnd);if(src==IntPtr.Zero){g.ReleaseHdc(dest);return false;}
-   try{return BitBlt(dest,0,0,image.Width,image.Height,src,0,0,0x00CC0020);}finally{ReleaseDC(hwnd,src);g.ReleaseHdc(dest);}}
+  BltReturned=false;BltError=0;
+  using(var g=Graphics.FromImage(image)){IntPtr dest=g.GetHdc(),src=GetDC(hwnd);
+   if(src==IntPtr.Zero){BltError=Marshal.GetLastWin32Error();g.ReleaseHdc(dest);return false;}
+   try{
+    BltReturned=BitBlt(dest,0,0,image.Width,image.Height,src,0,0,0x00CC0020);
+    if(!BltReturned)BltError=Marshal.GetLastWin32Error();
+    return BltReturned;
+   }finally{ReleaseDC(hwnd,src);g.ReleaseHdc(dest);}}
+ }
+ internal static bool? PrintEvidence(IntPtr window,Bitmap image,out int error){
+  error=0;
+  lock(Gate){
+   Choice c;if(!Choices.TryGetValue(window,out c))throw new OperationCanceledException();
+   var now=DateTime.UtcNow;
+   if((now-c.Printed).TotalMilliseconds<PrintGapMs)return null;
+   c.Printed=now;
+  }
+  using(var g=Graphics.FromImage(image)){
+   var dc=g.GetHdc();
+   try{bool printed=PrintWindow(window,dc,3);if(!printed)error=Marshal.GetLastWin32Error();return printed;}
+   finally{g.ReleaseHdc(dc);}
+  }
  }
  // A frozen window is printed once every PrintGapMs for all readers together, so most readers are skipped most of the time.
  // Its last printed picture is kept for Recent (the scene probe needs every one of them, not one in several).

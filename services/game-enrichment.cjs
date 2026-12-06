@@ -44,8 +44,21 @@ function layoutFromTags(tags){
  return 'unknown';
 }
 class GameEnrichment{
- constructor(root,emit=()=>{},fetcher=fetch,translate=null){this.root=root;this.emit=emit;this.abort=new AbortController();this.fetch=(url,options={})=>fetcher(url,{...options,signal:AbortSignal.any([this.abort.signal,...(options.signal?[options.signal]:[])])});this.running=new Map();this.byGame=new Map();this.queue=[];this.file=path.join(root,'data/config/game-reception.json');this.synopses=new(require('../core/library.cjs').Synopses)({config:path.join(root,'data/config')},translate?{translate}:{});}
- stop(){this.closed=true;this.queue.length=0;this.abort.abort();}
+ constructor(root,emit=()=>{},fetcher=fetch,translate=null){
+  this.root=root;this.emit=emit;this.abort=new AbortController();
+  const {signal}=this.abort;
+  this.fetch=(url,options={})=>{
+   signal.throwIfAborted();
+   return fetcher(url,{...options,signal:options.signal?AbortSignal.any([signal,options.signal]):signal});
+  };
+  this.network={fetcher:this.fetch,signal};
+  this.running=new Map();this.byGame=new Map();this.queue=[];this.file=path.join(root,'data/config/game-reception.json');
+  this.synopses=new(require('../core/library.cjs').Synopses)({config:path.join(root,'data/config')},{
+   ...this.network,...(translate?{translate}:{}),
+   bangumi:titles=>require('../core/bangumi.cjs').work(titles,this.network)
+  });
+ }
+ stop(){this.closed=true;this.queue.length=0;this.abort.abort();return Promise.allSettled(this.running.values());}
  enqueue(ids,refresh=false){if(this.closed)return;this.refreshIds??=new Set();for(const id of ids){if(refresh)this.refreshIds.add(id);if(!this.queue.includes(id))this.queue.push(id);}if(!this.pumping)this.pump();}
  async pump(){this.pumping=true;try{while(!this.closed&&this.queue.length){const id=this.queue.shift();const refresh=!!this.refreshIds?.delete(id);try{await this.ensure(id,require('./store.cjs').publicPreferences(this.root).language,refresh);}catch{}}}finally{this.pumping=false;}}
  /* A forced refresh asked while a run for the game is still fetching (details opened, then the VNDB entry corrected in the
@@ -63,30 +76,32 @@ class GameEnrichment{
  async run(id,locale,refresh){const store=require('./store.cjs');let db=store.openStore(this.root),game;try{const row=db.prepare('SELECT * FROM games WHERE id=? AND removed_at IS NULL').get(id);if(!row)throw Error('GAME_NOT_FOUND');game={row,original:JSON.parse(row.original||'{}')};}finally{db.close();}
   // A VNDB entry the user set (save_game) wins over every automatic match and is kept outside `library`, which each
   // library scan rewrites. When it differs from the last match, the cover and synopsis follow it like a correction.
+  const key=await require('../core/auto-profile.cjs').exeKey(this.root,game.row.executable);
   const manualVnid=vndbIdFrom(game.original.vndbManual||'');
   const lib=game.original.library||{},knownAppid=String(lib.appid||'')||steamAppidFor(game.row.executable);
   let vn=null,appid=knownAppid,cover='';const titles=candidates(game),previousVnid=String(lib.vndbId||'');
   let vndbSteamAppid=appid&&lib.vndbSteamAppid===appid?appid:null;
-  let vnid=manualVnid||(!appid||vndbSteamAppid?previousVnid:'');
+  const seedVnid=manualVnid?'':require('./library-profile.cjs').seedVndb(this.root,game.row,game.original,key);
+  let vnid=manualVnid||(vndbSteamAppid&&previousVnid)||seedVnid||(!appid?previousVnid:'');
   const coverPresent=!!store.imageData(this.root,'covers',game.row.cover);
   const cache=store.readJSON(this.file),savedCache=cache[id];
   const savedVn=savedCache?.matchedVnid??savedCache?.vndb?.url?.split('/').pop();
-  const cached=(!appid&&!manualVnid)||(vnid&&savedVn===vnid)?savedCache:undefined;
+  const cached=(!appid&&!manualVnid&&!seedVnid)||(vnid&&savedVn===vnid)?savedCache:undefined;
   if(!refresh&&Array.isArray(cached?.reviews?.[locale])&&Date.now()-cached.at<86400000&&coverPresent){
    await this.synopses.get({mediaId:game.row.legacy_id??id,titles,vndbId:vnid,appid,lang:locale});
    if(this.closed)throw Error('RUNTIME_STOPPED');
-   if(this.retitle(id,{key:await require('../core/auto-profile.cjs').exeKey(this.root,game.row.executable),vnid}))this.emit('library-updated',{id});
+   if(this.retitle(id,{key,vnid}))this.emit('library-updated',{id});
    return this.result(id,locale,cached);
   }
   // A Steam appid identifies the exact VNDB entry; it also corrects an earlier wrong title match.
-  if(!manualVnid&&/^\d+$/.test(appid))try{const r=await json(this.fetch,'https://api.vndb.org/kana/release',post({filters:['extlink','=',['steam',Number(appid)]],fields:'vns.id',results:5}));const id=r.results?.flatMap(x=>x.vns||[])[0]?.id;vnid=id||'';vndbSteamAppid=id?appid:null;}catch{}
+  if(!manualVnid&&/^\d+$/.test(appid))try{const r=await json(this.fetch,'https://api.vndb.org/kana/release',post({filters:['extlink','=',['steam',Number(appid)]],fields:'vns.id',results:5}));const id=r.results?.flatMap(x=>x.vns||[])[0]?.id;vnid=id||seedVnid;vndbSteamAppid=id?appid:null;}catch{}
   if(manualVnid)vndbSteamAppid=null;
-  if(refresh&&!manualVnid&&!/^\d+$/.test(appid)&&vnid===previousVnid)vnid='';
-  const key=await require('../core/auto-profile.cjs').exeKey(this.root,game.row.executable);
+  if(refresh&&!manualVnid&&!seedVnid&&!/^\d+$/.test(appid)&&vnid===previousVnid)vnid='';
   const layoutKnown=require('./presentation.cjs').known(this.root,key,game.row,lib,vnid);
-  const tagFields=layoutKnown?'':',tags.id,tags.rating,tags.lie';
-  try{if(/^v?\d+$/.test(vnid)){const r=await json(this.fetch,'https://api.vndb.org/kana/vn',post({filters:['id','=',vnid.startsWith('v')?vnid:'v'+vnid],fields:'title,alttitle,titles.title,image.url,rating,votecount,released,developers.name,extlinks.url'+tagFields}));vn=r.results?.[0];}
-   else if(!appid)for(const title of titles){const r=await json(this.fetch,'https://api.vndb.org/kana/vn',post({filters:['search','=',title],fields:'title,alttitle,titles.title,aliases,image.url,rating,votecount,released,developers.name,extlinks.url'+tagFields,results:8,sort:'searchrank'}));vn=pickVn(r.results||[],title);if(vn)break;}
+  /* the work's library facts (brand, tags, length, languages) ride on the same request; services/game-metadata.cjs keeps them */
+  const tagFields=','+require('./game-metadata.cjs').FIELDS;
+  try{if(/^v?\d+$/.test(vnid)){const r=await json(this.fetch,'https://api.vndb.org/kana/vn',post({filters:['id','=',vnid.startsWith('v')?vnid:'v'+vnid],fields:'title,alttitle,titles.title,image.url,rating,votecount,extlinks.url'+tagFields}));vn=r.results?.[0];}
+   else if(!appid)for(const title of titles){const r=await json(this.fetch,'https://api.vndb.org/kana/vn',post({filters:['search','=',title],fields:'title,alttitle,titles.title,aliases,image.url,rating,votecount,extlinks.url'+tagFields,results:8,sort:'searchrank'}));vn=pickVn(r.results||[],title);if(vn)break;}
   }catch{}
   // A failed title recheck leaves the recorded non-Steam match in place. The synopsis cache uses that same identity.
   if(!vn&&!appid&&!vnid)vnid=previousVnid;
@@ -99,14 +114,14 @@ class GameEnrichment{
    let items=data.reviews||[];if(!items.length&&language!=='english'){const fallback=await json(this.fetch,`https://store.steampowered.com/appreviews/${appid}?json=1&filter=all&language=english&purchase_type=all&num_per_page=3`);items=fallback.reviews||[];}
    reviews=items.slice(0,3).map(r=>({text:String(r.review||'').replace(/<[^>]*>|\[[^\]]+\]/g,'').split(/\s+/).slice(0,25).join(' ').slice(0,/schinese|japanese/.test(r.language||'')?40:180),helpful:Number(r.votes_up)||0,positive:!!r.voted_up,url:`https://steamcommunity.com/profiles/${String(r.author?.steamid||'').replace(/\D/g,'')}/recommended/${appid}/`,language:r.language||language}));steamCover=`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900.jpg`;
   }catch{}
-  for(const review of reviews)if(review.text&&review.language!==({zh:'schinese',ja:'japanese',en:'english'}[locale])){const translated=await require('../core/library.cjs').machine(review.text,locale);if(translated)review.translatedText=translated;}
+  for(const review of reviews)if(review.text&&review.language!==({zh:'schinese',ja:'japanese',en:'english'}[locale])){const translated=await require('../core/library.cjs').machine(review.text,locale,'auto',this.network);if(translated)review.translatedText=translated;}
   // A corrected match (new VNDB id, or a Steam appid that differs from what the cover came from) replaces the old cover.
   // A cover the user picked (game_cover) is never replaced.
   const corrected=!!previousVnid&&vnid.replace(/^v/,'')!==previousVnid.replace(/^v/,''),coverKey=/^\d+$/.test(appid)?'steam:'+appid:(vnid?'vndb:'+vnid:''),replaceCover=!game.original.coverCustom&&!!coverKey&&(corrected||(!!cached?.coverKey&&cached.coverKey!==coverKey));
   // The Steam capsule comes first. Newer Steam apps keep it under a hashed folder and the plain path answers 404,
   // so the VNDB cover is tried next.
   let file='';if(!coverPresent||replaceCover){const folder=path.dirname(game.row.executable);for(const name of ['cover.jpg','cover.png','folder.jpg','jacket.jpg','封面.jpg','封面.png']){const p=path.join(folder,name);try{const src=require('./assets.cjs').preview(p);file=this.saveCover(id,src);if(file)break;}catch{}}for(const url of [steamCover,cover]){if(file||!url)continue;try{const r=await this.fetch(url,{signal:AbortSignal.timeout(12000)});if(r.ok){const bytes=Buffer.from(await r.arrayBuffer());if(bytes.length<=12*1024*1024){const ext=bytes[0]===255&&bytes[1]===216?'jpeg':bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'png':'';if(ext)file=this.saveCover(id,`data:image/${ext};base64,`+bytes.toString('base64'));}}}catch{}}}
-  if(this.closed)throw Error('RUNTIME_STOPPED');db=store.openStore(this.root);try{const current=db.prepare('SELECT original FROM games WHERE id=?').get(id);if(!current)throw Error('GAME_NOT_FOUND');const original=JSON.parse(current.original||'{}');original.library={...original.library,vndbId:vnid||(appid?null:original.library?.vndbId),appid:appid||original.library?.appid,...(appid?{vndbSteamAppid}:{}),...(vn?{...(key&&Array.isArray(vn.tags)?{presentation:{key,vnid:vn.id,mode:layoutFromTags(vn.tags)}}:{}),names:[...new Set([...(original.library?.names||[]),vn.title,vn.alttitle,...(vn.titles||[]).map(t=>t.title)].filter(Boolean))],release_date:vn.released,developer:(vn.developers||[]).map(d=>d.name).join(' / ')}:{})};db.prepare("UPDATE games SET original=?,cover=CASE WHEN cover='' OR cover=? THEN ? ELSE cover END WHERE id=?").run(JSON.stringify(original),coverPresent&&!(replaceCover&&file)?'__keep__':game.row.cover,file||game.row.cover,id);
+  if(this.closed)throw Error('RUNTIME_STOPPED');db=store.openStore(this.root);try{const current=db.prepare('SELECT original FROM games WHERE id=?').get(id);if(!current)throw Error('GAME_NOT_FOUND');const original=JSON.parse(current.original||'{}');if(vn)require('./game-metadata.cjs').save(db,vn);original.library={...original.library,vndbId:vnid||(appid?null:original.library?.vndbId),appid:appid||original.library?.appid,...(appid?{vndbSteamAppid}:{}),...(vn?{...(key&&!layoutKnown&&Array.isArray(vn.tags)?{presentation:{key,vnid:vn.id,mode:layoutFromTags(vn.tags)}}:{}),names:[...new Set([...(original.library?.names||[]),vn.title,vn.alttitle,...(vn.titles||[]).map(t=>t.title)].filter(Boolean))],release_date:vn.released,developer:(vn.developers||[]).map(d=>d.name).join(' / ')}:{})};db.prepare("UPDATE games SET original=?,cover=CASE WHEN cover='' OR cover=? THEN ? ELSE cover END WHERE id=?").run(JSON.stringify(original),coverPresent&&!(replaceCover&&file)?'__keep__':game.row.cover,file||game.row.cover,id);
    if(vn?.released&&/^\d{4}-\d{2}-\d{2}$/.test(vn.released))db.prepare("UPDATE series_memberships SET released_on=? WHERE game_id=? AND released_on='' AND release_order IS NULL").run(vn.released,id);
    require('./series.cjs').autoGroup(db,this.root);
   }finally{db.close();}

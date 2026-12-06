@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // One bounded request per new dialogue, never a render-loop OCR task. C# 5.
 using System;using System.Collections.Generic;using System.Drawing;using System.Drawing.Imaging;using System.IO;using System.Linq;using System.Runtime.InteropServices;using System.Text;using System.Web.Script.Serialization;using Windows.Globalization;using Windows.Graphics.Imaging;using Windows.Media.Ocr;using Windows.Storage.Streams;
+using System.Diagnostics;
+using System.Threading;
 public static class GameStyleProbe{
  [StructLayout(LayoutKind.Sequential)]struct Rect{public int L,T,R,B;}
  [DllImport("user32.dll")]static extern bool GetClientRect(IntPtr h,out Rect r);
@@ -135,6 +137,18 @@ public static class GameStyleProbe{
   }
   using(var image=OpaqueBitmap(300,100))using(var g=Graphics.FromImage(image))using(var font=new Font("Meiryo",30)){g.Clear(Color.Black);g.DrawString("原文の検査",font,Brushes.White,10,10);string top,bottom;Ink(image,new List<Word>{new Word{Text="原文の検査",Box=new Rectangle(10,20,240,45)}},out top,out bottom);if(top!=null)throw new Exception("Solid text falsely identified as a gradient");}
  }
+ // The recorded boxes of OcrGeometry.cs: the rows have to come out where the game drew them.
+ static void OcrAngleSelfTest(){
+  double[][] first=OcrGeometry.SampleFirstRow,second=OcrGeometry.SampleSecondRow;
+  Func<double[][],List<Word>> line=boxes=>boxes.Select(b=>new Word{Text="字",Box=new Rectangle((int)b[0],(int)b[1],(int)b[2],(int)b[3])}).ToList();
+  var rows=Rows(new List<List<Word>>{line(first),line(second)},-5,1600,900,false).Select(r=>r.Select(w=>w.Box).Aggregate(Rectangle.Union)).ToArray();
+  if(rows.Length!=2)throw new Exception("FAIL OCR angle: rows="+rows.Length);
+  if(Math.Abs(rows[0].Left-363)>6||Math.Abs(rows[0].Top-729)>6||Math.Abs(rows[0].Right-677)>6||Math.Abs(rows[1].Top-777)>6||Math.Abs(rows[1].Left-363)>6)
+   throw new Exception("FAIL OCR angle -5: the dialogue rows are not where the game drew them: "+rows[0]+" "+rows[1]);
+  if(rows[0].Height>36)throw new Exception("FAIL OCR angle -5: a horizontal row came out "+rows[0].Height+" px high");
+  var level=Rows(new List<List<Word>>{line(first)},0,1600,900,false)[0].Select(w=>w.Box).Aggregate(Rectangle.Union);
+  if(level.Left!=335||level.Top!=689)throw new Exception("FAIL OCR angle 0: boxes of an upright picture must stay as they are: "+level);
+ }
  static void InkSelfTest(){
   // Thin stems with more outline than fill, in both polarities.
   foreach(var fill in new[]{Color.White,Color.Black})using(var image=OpaqueBitmap(160,48))using(var g=Graphics.FromImage(image)){
@@ -173,7 +187,14 @@ public static class GameStyleProbe{
    }
   }
  }
+ static string CaptureReport;
+ /* which read gave the picture of the last window-mode request (the manual calibration trace prints it) */
+ static string CaptureUsed;
+ static readonly WgcStyleFrames WindowFrames=new WgcStyleFrames(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MeguLitWgcShot.exe"));
+ static CaptureSchedule.FrameGroup windowBudget;
+ static long budgetLine;
  public static object Probe(Dictionary<string,object>d){
+  CaptureReport=null;CaptureUsed=null;CaptureSchedule.Diagnostic=message=>CaptureReport=message;
   long hwnd=(long)N(d,"hwnd",0),pid=(long)N(d,"pid",0);IntPtr target=new IntPtr(hwnd);uint actual;Rect client;
   if(!IsWindow(target)||GetWindowThreadProcessId(target,out actual)==0||actual!=pid||!GetClientRect(target,out client))throw new Exception("target changed");
   uint foregroundPid;GetWindowThreadProcessId(GetForegroundWindow(),out foregroundPid);uint overlayPid=(uint)N(d,"overlayPid",0);
@@ -185,21 +206,119 @@ public static class GameStyleProbe{
   string source=scanUi?"":Convert.ToString(d["source"]);if(source.Length>4000)throw new Exception("source too long");
   var region=Rectangle.Intersect(new Rectangle(0,0,width,height),new Rectangle((int)(width*N(d,"scanX",0)/100),(int)(height*N(d,"scanY",40)/100),(int)(width*N(d,"scanWidth",100)/100),(int)(height*N(d,"scanHeight",60)/100)));
   if(region.Width<20||region.Height<20)throw new Exception("empty region");
-  // Capture only the game window DC, never the desktop or MeguLit overlay. Limit raster memory to 4K-class clients.
+  // Automatic reads use only the game window. Limit raster memory before allocating the OCR bitmap.
   if((long)width*height>36000000)throw new Exception("capture budget exceeded");
   using(var full=OpaqueBitmap(width,height)){
+   if(d.ContainsKey("automatic")&&true.Equals(d["automatic"])){
+    bool wgc=d.ContainsKey("windowPicture")&&Equals(d["windowPicture"],"wgc");
+    var schedule=CaptureSchedule.For(target);
+    long generation=(long)N(d,"lineGeneration",0),cutoff=WgcStyleFrames.ObservedAt(N(d,"lineAgeMs",0));
+    if(wgc&&(windowBudget==null||budgetLine!=generation||windowBudget.Epoch!=schedule.Epoch)){
+     windowBudget=new CaptureSchedule.FrameGroup(schedule.Epoch,2);budgetLine=generation; // text may still be typing on the first read
+    }
+    object result=null;
+    bool ok=schedule.Run(CaptureSchedule.Use.Style,delegate{
+     if(wgc){
+      object started;d.TryGetValue("gameStarted",out started);
+      if(!WindowFrames.Read(target,(int)pid,Convert.ToString(started),generation,cutoff,full))throw new OperationCanceledException("no current WGC frame");
+      CaptureUsed="wgc";
+     }else{
+      if(!GameCapture.ScheduledBlt(target,full))return false;
+      result=Measure(full,region,source,width,height,!scanUi,scanUi);
+     }
+     return true;
+    },group:wgc?windowBudget:null);
+    if(!ok)throw new OperationCanceledException(CaptureReport??"automatic style capture deferred");
+    // The WGC bitmap is already owned by this probe; running OCR does not need the shared capture mutex.
+    return wgc?Measure(full,region,source,width,height,!scanUi,scanUi):result;
+   }
    if(scanUi){if(!GameCapture.Into(target,full,3,false))throw new Exception("capture deferred");return Measure(full,region,"",width,height,false,true);}
-   /* 2026-11-19 captureMode "window": the game window alone, no screen fallback, so MeguLit hides nothing for it (calibration: the Alt+T menu and the subtitle blinked on every sample) */string captureMode=Convert.ToString(d.ContainsKey("captureMode")?d["captureMode"]:null);if(captureMode=="window"){if(!GameCapture.Into(target,full,3,false))throw new Exception("capture deferred");}else if(!(captureMode=="visible-client"&&GameCapture.ScreenInto(target,full))&&!GameCapture.Into(target,full,3,true))throw new Exception("capture deferred");
-   return Measure(full,region,source,width,height,true);
+   /* 2026-11-19 captureMode "window": the game window alone, no screen fallback, so MeguLit hides nothing for it (calibration: the Alt+T menu and the subtitle blinked on every sample) */string captureMode=Convert.ToString(d.ContainsKey("captureMode")?d["captureMode"]:null);if(captureMode=="window"){
+    /* 2026-12-03: a calibration the user starts reads the window's own surface through Windows.Graphics.Capture first when the game's profile says so (capture.manualWindowPicture 'wgc', sent as windowPicture; GameCapture.WgcInto says why): 魔法少女ノ魔女裁判 gave the window-DC read the picture of its first read for the whole session, so 校准当前句 looked for the line in an old frame every time. Without the helper, or when it gives no picture (no WGC on this Windows, the window minimised or on a hidden desktop), the read is the window DC as before. */
+    GameCapture.WgcStagesFile=d.ContainsKey("captureStages")?Convert.ToString(d["captureStages"]):null;
+    CaptureUsed=GameCapture.WindowPicture(target,full,d.ContainsKey("manual")&&true.Equals(d["manual"])&&d.ContainsKey("windowPicture")&&Convert.ToString(d["windowPicture"])=="wgc");if(CaptureUsed==null)throw new Exception("capture deferred");}else if(!(captureMode=="visible-client"&&GameCapture.ScreenInto(target,full))&&!GameCapture.Into(target,full,3,true))throw new Exception("capture deferred");
+   return Measure(full,region,source,width,height,true,false,d.ContainsKey("manual")&&true.Equals(d["manual"]),Convert.ToString(d.ContainsKey("inkColor")?d["inkColor"]:null));
   }
  }
- static object Measure(Bitmap full,Rectangle region,string source,int width,int height,bool diagnostics,bool scanUi=false){
-   double scale=Math.Min(1,1600.0/region.Width);
-   using(var image=RegionImage(full,region,scale)){
+ static OcrResult Recognize(Bitmap image){
     using(var memory=new MemoryStream())using(var random=new InMemoryRandomAccessStream()){
      image.Save(memory,ImageFormat.Png);using(var writer=new DataWriter(random.GetOutputStreamAt(0))){writer.WriteBytes(memory.ToArray());Await<uint>(writer.StoreAsync());Await<bool>(writer.FlushAsync());writer.DetachStream();}random.Seek(0);
      var decoder=Await<BitmapDecoder>(BitmapDecoder.CreateAsync(random));using(var bitmap=Await<SoftwareBitmap>(decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied))){
-      if(Engine==null)Engine=OcrEngine.TryCreateFromLanguage(new Language("ja"));if(Engine==null)throw new Exception("Japanese OCR unavailable");var result=Await<OcrResult>(Engine.RecognizeAsync(bitmap));
+      if(Engine==null)Engine=OcrEngine.TryCreateFromLanguage(new Language("ja"));if(Engine==null)throw new Exception("Japanese OCR unavailable");return Await<OcrResult>(Engine.RecognizeAsync(bitmap));
+     }
+    }
+ }
+ // Extract the drawn colour on the original pixels, before OCR downscaling mixes the outline into the fill.
+ static Bitmap ColorMask(Bitmap input,Rectangle region,string hint){
+  using(var crop=input.Clone(region,PixelFormat.Format32bppRgb)){
+   int w=crop.Width,h=crop.Height;
+   var bounds=new Rectangle(0,0,w,h);
+   var data=crop.LockBits(bounds,ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+   var pixels=new byte[w*h*4];
+   try{Marshal.Copy(data.Scan0,pixels,0,pixels.Length);}finally{crop.UnlockBits(data);}
+   int rgb;
+   if(hint==null||hint.Length!=7||hint[0]!='#'||!Int32.TryParse(hint.Substring(1),System.Globalization.NumberStyles.HexNumber,null,out rgb)){
+    // A crisp, coloured fill repeatedly touches a pale outline. Select the most frequent solid fill along those edges.
+    var counts=new Dictionary<int,int>();int bestCount=0;rgb=0;
+    for(int y=2;y<h-2;y++)for(int x=2;x<w-2;x++){
+     int i=(y*w+x)*4,blue=pixels[i],green=pixels[i+1],red=pixels[i+2];
+     if(Math.Max(red,Math.Max(green,blue))-Math.Min(red,Math.Min(green,blue))<70)continue;
+     if(!White(pixels,i-8)&&!White(pixels,i+8)&&!White(pixels,i-8*w)&&!White(pixels,i+8*w))continue;
+     int key=(red<<16)|(green<<8)|blue,count;counts.TryGetValue(key,out count);counts[key]=++count;
+     if(count>bestCount){bestCount=count;rgb=key;}
+    }
+    if(bestCount<32)return null;
+   }
+   int R=(rgb>>16)&255,G=(rgb>>8)&255,B=rgb&255;
+   for(int i=0;i<pixels.Length;i+=4){
+    byte level=(byte)(Math.Max(Math.Abs(R-pixels[i+2]),Math.Max(Math.Abs(G-pixels[i+1]),Math.Abs(B-pixels[i])))<=55?0:255);
+    pixels[i]=pixels[i+1]=pixels[i+2]=level;
+   }
+   var mask=OpaqueBitmap(w,h);var bits=mask.LockBits(bounds,ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);
+   try{Marshal.Copy(pixels,0,bits.Scan0,pixels.Length);}finally{mask.UnlockBits(bits);}
+   return mask;
+  }
+ }
+ static bool White(byte[] px,int i){return px[i]>233&&px[i+1]>233&&px[i+2]>233;}
+ /* 2026-12-03 (owner, test pack combined-1203a, 魔法少女ノ魔女裁判: after 校准当前句 the reader's line stood 26 px left of and 38 px above
+    the game's): OCR boxes of a picture it found slanted are not picture coordinates; OcrGeometry.cs turns them back. */
+ static List<List<Word>> OcrRows(OcrResult result,bool join,int imageWidth,int imageHeight){
+  var lines=new List<List<Word>>();
+  foreach(var line in result.Lines){
+   var words=new List<Word>();
+   foreach(var w in line.Words){var r=w.BoundingRect;words.Add(new Word{Text=w.Text,Box=Rectangle.FromLTRB((int)Math.Floor(r.X),(int)Math.Floor(r.Y),(int)Math.Ceiling(r.X+r.Width),(int)Math.Ceiling(r.Y+r.Height))});}
+   lines.Add(words);
+  }
+  return Rows(lines,result.TextAngle.HasValue?result.TextAngle.Value:0,imageWidth,imageHeight,join);
+ }
+ // The rows of one recognition: every word box in picture coordinates, furigana-sized words dropped.
+ static List<List<Word>> Rows(List<List<Word>> lines,double angle,int imageWidth,int imageHeight,bool join){
+  var rows=new List<List<Word>>();
+  foreach(var line in lines){
+   var words=line.Select(w=>new Word{Text=w.Text,Box=OcrGeometry.Upright(w.Box,angle,imageWidth,imageHeight)}).ToList();
+   if(words.Count==0)continue;
+   double tall=Median(words.Select(w=>(double)w.Box.Height));
+   words=words.Where(w=>w.Box.Height>=tall*.6).ToList();
+   // Windows OCR splits a single coloured sentence at wide spaces and ellipses.
+   // Join neighbours on the same baseline before matching the complete hook text.
+   if(join&&rows.Count>0){
+    var previous=rows[rows.Count-1];var left=previous[previous.Count-1].Box;var right=words[0].Box;
+    int gap=right.Left-left.Right;
+    if(gap>=0&&gap<=3*tall&&Math.Abs(left.Bottom-right.Bottom)<=tall*.5){previous.AddRange(words);continue;}
+   }
+   rows.Add(words);
+  }
+  return rows;
+ }
+ static object Measure(Bitmap full,Rectangle region,string source,int width,int height,bool diagnostics,bool scanUi=false,bool manual=false,string hint=null){
+   double scale=Math.Min(1,1600.0/region.Width);
+   using(var image=RegionImage(full,region,scale)){
+    OcrResult result=null;
+    if(manual)using(var mask=ColorMask(full,region,hint)){
+     if(mask!=null)using(var scaled=RegionImage(mask,new Rectangle(0,0,mask.Width,mask.Height),scale)){result=Recognize(scaled);}
+    }
+    bool segmented=result!=null;
+    if(result==null)result=Recognize(image);
       if(scanUi){
        var items=new List<object>();
        foreach(var line in result.Lines.Take(50)){
@@ -214,13 +333,20 @@ public static class GameStyleProbe{
       // Furigana that OCR folds into a line (half-height words) is dropped before matching: the extra kana pushed
       // lines of games with ruby (manosaba) below the threshold although the text was plainly visible, and the row box
       // now starts at the glyphs instead of the ruby. Long lines get a slightly lower bar for stylised fonts.
-      foreach(var line in result.Lines){var all=new List<Word>();foreach(var w in line.Words){var r=w.BoundingRect;all.Add(new Word{Text=w.Text,Box=Rectangle.FromLTRB((int)Math.Floor(r.X),(int)Math.Floor(r.Y),(int)Math.Ceiling(r.X+r.Width),(int)Math.Ceiling(r.Y+r.Height))});}
-       if(all.Count==0)continue;double tall=Median(all.Select(w=>(double)w.Box.Height));var main=all.Where(w=>w.Box.Height>=tall*.6).ToList();string text=String.Concat(main.Select(w=>w.Text));
-       double score=Match(text,source);bestMatch=Math.Max(bestMatch,score);if(score<.78&&!(score>=.62&&Normalize(text).Length>=8))continue;
-       Rectangle row=Rectangle.Empty;foreach(var w in main){words.Add(w);row=row.IsEmpty?w.Box:Rectangle.Union(row,w.Box);}if(!row.IsEmpty){rows.Add(row);confidence=Math.Max(confidence,score);}}
+      var ocrRows=new List<string>();
+      for(;;){
+       if(manual)ocrRows.AddRange(result.Lines.Take(32).Select(l=>(segmented?"color ":"raw ")+String.Concat(l.Text.Take(140))));
+       foreach(var main in OcrRows(result,segmented,image.Width,image.Height)){
+        string text=String.Concat(main.Select(w=>w.Text));
+        double score=Match(text,source);bestMatch=Math.Max(bestMatch,score);if(score<.78&&!(score>=.62&&Normalize(text).Length>=8))continue;
+        Rectangle row=Rectangle.Empty;foreach(var w in main){words.Add(w);row=row.IsEmpty?w.Box:Rectangle.Union(row,w.Box);}rows.Add(row);confidence=Math.Max(confidence,score);
+       }
+       if(words.Count>0||!segmented)break;
+       segmented=false;result=Recognize(image);
+      }
       // Diagnostics, off by default: with logs\style-probe.on a failed match keeps the picture OCR saw (no text is logged).
       if(words.Count==0&&diagnostics){try{string logs=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","logs"));if(File.Exists(Path.Combine(logs,"style-probe.on")))image.Save(Path.Combine(logs,"style-probe.png"),ImageFormat.Png);}catch{}}
-      if(words.Count==0)return new{valid=false,reason="original-not-visible-or-unmatched; ocrLines="+result.Lines.Count+" chars="+result.Lines.Sum(l=>Normalize(l.Text).Length)+" bestMatch="+bestMatch.ToString("F3",System.Globalization.CultureInfo.InvariantCulture),width=width,height=height};
+      if(words.Count==0)return new{valid=false,ocrRows=ocrRows,reason="original-not-visible-or-unmatched; ocrLines="+result.Lines.Count+" chars="+result.Lines.Sum(l=>Normalize(l.Text).Length)+" bestMatch="+bestMatch.ToString("F3",System.Globalization.CultureInfo.InvariantCulture),width=width,height=height};
       double inkHeight=Median(words.Where(w=>Normalize(w.Text).Length>0).Select(w=>(double)w.Box.Height))/scale;
       // Ink bounds are measured, not a claimed font-family or em-size identification.
       var advances=words.Where(w=>w.Text.Count(ch=>ch>=0x3040&&ch<=0x9fff)>=2).Select(w=>w.Box.Width/(double)w.Text.Length/scale).ToArray();
@@ -237,16 +363,105 @@ public static class GameStyleProbe{
       style["height"]=bounds.Height/scale*100/height;
       style["japaneseSize"]=em*1280/width;style["paddingX"]=0;style["paddingY"]=0;style["autoScale"]=true;
       if(color!=null){style["textColor"]=color;if(edgeColor!=null)style["textEdgeColor"]=edgeColor;if(backColor!=null)style["textBackColor"]=backColor;style["textGradient"]=gradientTop!=null;if(gradientTop!=null){style["textGradientTop"]=gradientTop;style["textGradientBottom"]=gradientBottom;}}if(advance>0)style["japaneseSpacingPx"]=(advance-em)*1280/width;if(steps.Count>0)style["lineHeight"]=Median(steps)/em;
-      return new{valid=true,method="visual-measurement",estimated=true,confidence=confidence,width=width,height=height,rows=rows.Count,inkHeight=inkHeight,advance=advance,lineStep=steps.Count>0?Median(steps):0,wrapWidth=wrap,inkLeft=region.Left+bounds.Left/scale,inkTop=region.Top+bounds.Top/scale,inkBottom=region.Top+bounds.Bottom/scale,style=style,unsupported=new[]{"fontFamily","exactEmSize","nonVerticalOrMultiStopGradient","perCharacterColor","outline","weight"}};
-     }
-    }
+      return new{valid=true,ocrRows=ocrRows,method="visual-measurement",estimated=true,confidence=confidence,width=width,height=height,rows=rows.Count,inkHeight=inkHeight,advance=advance,lineStep=steps.Count>0?Median(steps):0,wrapWidth=wrap,inkLeft=region.Left+bounds.Left/scale,inkTop=region.Top+bounds.Top/scale,inkBottom=region.Top+bounds.Bottom/scale,style=style,unsupported=new[]{"fontFamily","exactEmSize","nonVerticalOrMultiStopGradient","perCharacterColor","outline","weight"}};
    }
  }
  static object MeasureFile(string file,string source,bool scanUi=false){using(var loaded=new Bitmap(file))using(var image=OpaqueBitmap(loaded.Width,loaded.Height)){
   using(var g=Graphics.FromImage(image))g.DrawImageUnscaled(loaded,0,0);
-  return Measure(image,new Rectangle(0,0,image.Width,image.Height),source,image.Width,image.Height,false,scanUi);
+  return Measure(image,new Rectangle(0,0,image.Width,image.Height),source,image.Width,image.Height,false,scanUi,!scanUi);
  }}
 
  static double styleNumber(Dictionary<string,object>d,string key){return Convert.ToDouble(d[key]);}
- public static int Main(string[] args){if(args.Length==2&&args[0]=="--ui-image"){Console.OutputEncoding=new UTF8Encoding(false);try{Console.WriteLine(Json.Serialize(MeasureFile(args[1],"",true)));return 0;}catch(Exception e){Console.WriteLine(Json.Serialize(new{valid=false,error=e.Message}));return 3;}}if(args.Length==3&&args[0]=="--image"){Console.OutputEncoding=new UTF8Encoding(false);try{Console.WriteLine(Json.Serialize(MeasureFile(args[1],args[2])));return 0;}catch(Exception e){Console.WriteLine(Json.Serialize(new{valid=false,error=e.Message}));return 3;}}if(args.Length==1&&args[0]=="--self-test"){try{if(Match("街の喧噪の中に立っている時とは打って変わって、ここはとても静かだ","ここはとても静かだ")<.78||Match("全く違う内容の文章です","魔女の裁判が始まる")>=.78)return 3;CaptureImageSelfTest();InkSelfTest();GradientSelfTest();Console.WriteLine("PASS style matching, opaque capture preparation and eighteen regular/bold fill/outline/background colour cases (light text with a dark outline and dark text with a white one on a sky, dark text on a light box), two vertical gradients and solid rejection");return 0;}catch(Exception e){Console.Error.WriteLine(e.Message);return 3;}}Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);string line;while((line=Console.ReadLine())!=null){Dictionary<string,object> d=null;try{if(line.Length>20000)throw new Exception("request too large");d=Json.Deserialize<Dictionary<string,object>>(line);var start=DateTime.UtcNow;Console.WriteLine(Json.Serialize(new{id=d["id"],result=Probe(d),elapsedMs=(DateTime.UtcNow-start).TotalMilliseconds}));}catch(Exception e){/* the request id goes back with the error, so the caller can act on it now instead of at its timeout */if(d!=null&&d.ContainsKey("id"))Console.WriteLine(Json.Serialize(new{id=d["id"],error=e.Message}));else Console.WriteLine(Json.Serialize(new{error=e.Message}));}}return 0;}
+ public static int Main(string[] args){System.Threading.Thread.CurrentThread.Priority=System.Threading.ThreadPriority.BelowNormal;if(args.Length==2&&args[0]=="--ui-image"){Console.OutputEncoding=new UTF8Encoding(false);try{Console.WriteLine(Json.Serialize(MeasureFile(args[1],"",true)));return 0;}catch(Exception e){Console.WriteLine(Json.Serialize(new{valid=false,error=e.Message}));return 3;}}if(args.Length==3&&args[0]=="--image"){Console.OutputEncoding=new UTF8Encoding(false);try{Console.WriteLine(Json.Serialize(MeasureFile(args[1],args[2])));return 0;}catch(Exception e){Console.WriteLine(Json.Serialize(new{valid=false,error=e.Message}));return 3;}}if(args.Length==1&&args[0]=="--self-test"){try{if(Match("街の喧噪の中に立っている時とは打って変わって、ここはとても静かだ","ここはとても静かだ")<.78||Match("全く違う内容の文章です","魔女の裁判が始まる")>=.78)return 3;CaptureImageSelfTest();OcrAngleSelfTest();InkSelfTest();GradientSelfTest();Console.WriteLine("PASS style matching, OCR boxes of a slanted picture turned back to picture coordinates, opaque capture preparation and eighteen regular/bold fill/outline/background colour cases (light text with a dark outline and dark text with a white one on a sky, dark text on a light box), two vertical gradients and solid rejection");return 0;}catch(Exception e){Console.Error.WriteLine(e.Message);return 3;}}return Serve();
+ }
+ static int Serve(){
+  Console.InputEncoding=new UTF8Encoding(false);Console.OutputEncoding=new UTF8Encoding(false);
+  try{
+   string line;
+   while((line=Console.ReadLine())!=null){
+    Dictionary<string,object> d=null;
+    try{
+     if(line.Length>20000)throw new Exception("request too large");
+     d=Json.Deserialize<Dictionary<string,object>>(line);
+     object type;
+     if(d.TryGetValue("type",out type)&&Equals(type,"endWindowCapture")){WindowFrames.Dispose();windowBudget=null;continue;}
+     var start=DateTime.UtcNow;
+     var result=Probe(d);
+     Console.WriteLine(Json.Serialize(new{id=d["id"],result=result,capture=CaptureUsed,elapsedMs=(DateTime.UtcNow-start).TotalMilliseconds}));
+    }catch(Exception e){
+     if(d!=null&&d.ContainsKey("id"))Console.WriteLine(Json.Serialize(new{id=d["id"],error=e.Message}));
+     else Console.WriteLine(Json.Serialize(new{error=e.Message}));
+    }
+   }
+  }finally{WindowFrames.Dispose();}
+  return 0;
+ }
+}
+
+// The probe already owns the lifetime of a game's measurement. Its WGC child shares a single capture
+// session across dialogue requests and reads only the currently bound window.
+internal sealed class WgcStyleFrames : IDisposable {
+ readonly string helper;
+ Process process;
+ BinaryReader input;
+ BinaryWriter output;
+ IntPtr window;
+ int pid;
+ string started;
+ long line=-1,cutoff;
+ byte[] pixels;
+ public WgcStyleFrames(string helper){this.helper=helper;}
+ public static long ObservedAt(double ageMs){
+  long now=(long)((decimal)Stopwatch.GetTimestamp()*TimeSpan.TicksPerSecond/Stopwatch.Frequency);
+  return (long)Math.Max(1,now-ageMs*TimeSpan.TicksPerMillisecond);
+ }
+ public bool Read(IntPtr target,int targetPid,string targetStarted,long generation,long observedAt,Bitmap frame){
+  if(process!=null&&(process.HasExited||window!=target||pid!=targetPid||started!=targetStarted))Dispose();
+  if(process==null){
+   if(!File.Exists(helper))return false;
+   var start=new ProcessStartInfo(helper,"--session --hwnd "+target.ToInt64()+" --pid "+targetPid+" --timeout-ms 1800"){
+    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+   process=Process.Start(start);
+   input=new BinaryReader(process.StandardOutput.BaseStream);output=new BinaryWriter(process.StandardInput.BaseStream);
+   window=target;pid=targetPid;started=targetStarted;
+  }
+  if(generation!=line){
+   // Only an elapsed duration crosses the JS/native boundary. Both the cutoff and WGC frame stamps use system QPC.
+   cutoff=observedAt;
+   line=generation;
+  }
+  var child=process;int waiting=1;
+  using(var watchdog=new Timer(delegate{
+   if(Interlocked.Exchange(ref waiting,0)!=0)try{child.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+  },null,4500,Timeout.Infinite)){
+   try{
+    output.Write(cutoff);output.Write(frame.Width);output.Write(frame.Height);output.Flush();
+    long stamp=input.ReadInt64();int width=input.ReadInt32(),height=input.ReadInt32();
+    if(stamp==0&&width==0&&height==0)return false;
+    if(stamp<cutoff||width!=frame.Width||height!=frame.Height)throw new IOException("unexpected WGC frame");
+    int length=checked(width*height*4);
+    if(pixels==null||pixels.Length!=length)pixels=new byte[length];
+    for(int offset=0;offset<length;){
+     int count=input.Read(pixels,offset,length-offset);
+     if(count==0)throw new EndOfStreamException();
+     offset+=count;
+    }
+    var data=frame.LockBits(new Rectangle(0,0,width,height),ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);
+    try{
+     if(data.Stride==width*4)Marshal.Copy(pixels,0,data.Scan0,length);
+     else for(int y=0;y<height;y++)Marshal.Copy(pixels,y*width*4,IntPtr.Add(data.Scan0,y*data.Stride),width*4);
+    }finally{frame.UnlockBits(data);}
+    return true;
+   }catch(IOException){Dispose();return false;}
+   finally{Interlocked.Exchange(ref waiting,0);}
+  }
+ }
+ public void Dispose(){
+  var child=process;process=null;line=-1;pixels=null;
+  if(child==null)return;
+  try{
+   try{if(output!=null)output.Close();}catch(IOException){}
+   if(!child.WaitForExit(500)){try{child.Kill();child.WaitForExit(500);}catch(InvalidOperationException){}}
+  }finally{if(input!=null)input.Close();child.Dispose();input=null;output=null;}
+ }
 }

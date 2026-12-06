@@ -12,19 +12,20 @@
 //  - Lines: HookBridge pushes the dialogue line its text hook read (LINE <text>) over \\.\pipe\MeguLitGpuCtl-<pid>.
 //    The DLL learns where the line is drawn (the text area: a row cluster of glyph quads from one atlas whose count
 //    matches the line's characters) without hiding anything; only after that it hides glyph quads of the learned atlas
-//    inside the learned text area while a line is armed (60 s after the last LINE, until OFF). Menus, names and
-//    anything outside the text area are never touched. Unsure (no match yet, shaders, unknown vertex layout) = no hide.
+//    inside the learned text area while a line is armed (60 s after the last LINE, until OFF). CMVS can also confirm
+//    its fixed startup row over successive frames and mask that row. Uncertain matches stay visible.
 //  - Reports over \\.\pipe\MeguLitGpu-<pid> (UTF-8 lines):
 //      ToMe_GPUHIDE ready version=1 apis=d3d9,d3d11,opengl,gdi
 //      ToMe_GPUHIDE learn seq=N area=x,y,w,h atlas=WxH glyphs=K chars=C        (text area learned, read-only)
 //      ToMe_GPUHIDE hit seq=N quads=Q chars=C                                   (first hidden draw of a line)
 //      ToMe_CHARS engine=gpu line=N hidden=0|1 sw=W sh=H vx=0 vy=0 vw=W vh=H n=K rects=x,y,w,h;... text=<line>
-//    Rectangles are in back-buffer pixels, one per non-blank character of the line in reading order (rows top to bottom,
-//    left to right), only when the number of glyph positions equals the number of characters.
+//    Rectangles are in back-buffer pixels, one per non-blank character of the line in reading order. A confirmed CMVS
+//    startup row with a different glyph count divides the full row into one box per hook-text code point.
 //  - Control lines: LINE <text>, OFF, MODE hide|read (read = learn and report rectangles, never hide), QUIT.
 //  - Diagnostics: a file MeguLitGpu.diag next to the DLL whose first line is a log path turns on a draw log.
 #include <windows.h>
 #include <d3d9.h>
+#include <smmintrin.h>
 #include <stdio.h>
 #include <share.h>
 #include <stdarg.h>
@@ -501,7 +502,39 @@ static HRESULT WINAPI HBufLock(void *buf, UINT off, UINT size, void **pp, DWORD 
  if (SUCCEEDED(hr) && pp && *pp && !(flags & D3DLOCK_READONLY)) { Guard g; for (auto &p : Pending) if (p.buf == buf) { p = PendingLock{ buf, off, size, *pp }; return hr; } if (Pending.size() < 64) Pending.push_back(PendingLock{ buf, off, size, *pp }); }
  return hr;
 }
-static bool SafeCopy(void *to, const void *from, size_t n) { __try { memcpy(to, from, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+// Large dynamic vertex/index mappings can be write-combined. Ordinary loads from
+// these pages stall the game's render thread at Unmap. Read each cache line in
+// one group of streaming loads, leaving the glyph learner's CPU shadow unchanged.
+static void CopyWriteCombined(unsigned char *dst, const unsigned char *src, size_t n) {
+ const size_t prefix = (64 - (reinterpret_cast<uintptr_t>(src) & 63)) & 63;
+ _mm_mfence();
+ memcpy(dst, src, prefix);
+ src += prefix; dst += prefix; n -= prefix;
+ while (n >= 64) {
+  auto line = reinterpret_cast<const __m128i *>(src);
+  const __m128i a = _mm_stream_load_si128(line), b = _mm_stream_load_si128(line + 1);
+  const __m128i c = _mm_stream_load_si128(line + 2), d = _mm_stream_load_si128(line + 3);
+  auto out = reinterpret_cast<__m128i *>(dst);
+  _mm_storeu_si128(out, a); _mm_storeu_si128(out + 1, b);
+  _mm_storeu_si128(out + 2, c); _mm_storeu_si128(out + 3, d);
+  src += 64; dst += 64; n -= 64;
+ }
+ memcpy(dst, src, n);
+ _mm_mfence();
+}
+static bool SafeCopy(void *to, const void *from, size_t n) {
+ static const bool streamingLoads = IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE) != FALSE;
+ __try {
+  MEMORY_BASIC_INFORMATION region;
+  if (n >= 4096 && streamingLoads && VirtualQuery(from, &region, sizeof region) &&
+      (region.Protect & PAGE_WRITECOMBINE)) {
+   CopyWriteCombined(static_cast<unsigned char *>(to), static_cast<const unsigned char *>(from), n);
+  } else {
+   memcpy(to, from, n);
+  }
+  return true;
+ } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 static void Unlocked(void *buf, bool index) {
  /* the buffer's description is asked before Lock is taken (no D3D call under Lock, see ProbeTexture) */
  bool pending = false; { Guard g; for (auto &x : Pending) if (x.buf == buf) { pending = true; break; } } if (!pending) return;
@@ -705,6 +738,14 @@ static void Command(const std::string &line) {
   Learner.readOnly = line == "MODE read";
   RecordGpu([](GpuReplay::Tape &t) { return t.Mode(Learner.readOnly); });
  }
+ else if (line == "OPT bodyRecheck 1" || line == "OPT bodyRecheck 0") {
+  Guard g;
+  const bool enabled = line.back() == '1';
+  if (Learner.bodyRecheck != enabled) {
+   Learner.bodyRecheck = enabled;
+   RecordGpu([&](GpuReplay::Tape &t) { return t.BodyRecheck(enabled); });
+  }
+ }
 }
 static DWORD WINAPI Control(void *) {
  wchar_t name[64]; swprintf_s(name, L"\\\\.\\pipe\\MeguLitGpuCtl-%lu", GetCurrentProcessId());
@@ -713,7 +754,7 @@ static DWORD WINAPI Control(void *) {
   std::string buf; char b[4096]; DWORD got;
   while (ReadFile(p, b, sizeof b, &got, NULL) && got) { buf.append(b, got); size_t at; while ((at = buf.find('\n')) != std::string::npos) { std::string l = buf.substr(0, at); buf.erase(0, at + 1); if (!l.empty() && l.back() == '\r') l.pop_back(); if (l == "QUIT") { Command("LCGDI 0"); Command("SACT2 0"); { Guard g; FinishGpuReplay(false); } CloseHandle(p); return 0; } Command(l); } }
   CloseHandle(p);
-  { Guard g; Learner.Off(); Trace.Off();
+  { Guard g; Learner.Off(); Trace.Off(); Learner.bodyRecheck = false;
    RecordGpu([](GpuReplay::Tape &t) { return t.Off(); });
    FinishGpuReplay(false);
 #ifdef _M_IX86

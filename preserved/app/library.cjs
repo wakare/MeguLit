@@ -2,7 +2,7 @@
 'use strict';
 // Game library: finds visual novels in the Steam libraries and in folders the user names, picks each game's
 // program, a cover and whether LunaHook can read its text (by engine, confirmed once text is actually captured).
-// State lives in config\library.json; the page adds the games to the Tomoyo library (media table) itself.
+// State lives in config\library.json; the page adds the games to the MeguLit library (media table) itself.
 const {LocaleEmulator,recommended}=require('./locale-emulator.cjs');
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{execFile}=require('node:child_process');
 
@@ -150,8 +150,8 @@ class Library{
   const n=folderGames(p).length;return {ok:true,message:n?'有 '+n+' 个子文件夹待识别':'文件夹是空的'};
  }
  settings(v){this.state.steamPath=String(v.steamPath||'').trim();this.state.folders=String(v.folders||'').split(/[;\n]/).map(s=>s.trim()).filter(Boolean);this.state.setupDone=v.setupDone!==false;this.write();return this.state;}
- // Scans Steam and the folders; returns games with engine, hook state, program and a cover file inside Tomoyo's
- // covers folder (Tomoyo only reads images there). Known games keep their media id and confirmed hook state.
+ // Scans Steam and the folders; returns games with engine, hook state, program and a cover file inside MeguLit's
+ // covers folder (MeguLit only reads images there). Known games keep their media id and confirmed hook state.
  async scan(progress=()=>{}){
   const found=[],skipped=[];this.restorable=new Map();if(this.state.steamPath)found.push(...steamGames(this.state.steamPath));for(const f of this.state.folders)found.push(...folderGames(f));
   const known=new Map(this.state.games.map(g=>[String(g.dir||'').toLowerCase(),g]));if(!this.state.notGal)this.state.notGal={};const games=[];let i=0;
@@ -172,7 +172,7 @@ class Library{
    if((!g.engine||g.engine.generic)&&!vn){if(!lookupFailed)this.state.notGal[rootKey]=stamp;continue;}delete this.state.notGal[rootKey];
    const old=known.get(g.dir.toLowerCase())||{};const key=crypto.createHash('sha1').update(g.dir.toLowerCase()).digest('hex').slice(0,16);
    let cover=old.cover&&fs.existsSync(old.cover)?old.cover:'';
-   if(!cover){const target=path.join(this.coverDir,'tome-'+key+'.jpg');
+   if(!cover){const target=path.join(this.coverDir,'megulit-'+key+'.jpg');
     if(c.cover){try{fs.copyFileSync(c.cover,target);cover=target;}catch{}}
     else if(vn?.cover&&await download(vn.cover,target))cover=target;}
    games.push({key,source:c.source,appid:c.appid||null,title:c.source==='steam'?c.title:(vn?.title||names[0]),names:[...new Set([...names,vn?.title].filter(Boolean))],dir:g.dir,exe:g.exe,engine:g.engine?.name||'',

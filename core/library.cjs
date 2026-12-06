@@ -5,6 +5,7 @@
 // State lives in config\library.json; the page adds the games to the Tomoyo library (media table) itself.
 const {LocaleEmulator,recommended}=require('./locale-emulator.cjs');
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {setImmediate:nextTurn}=require('node:timers/promises');
 const {registryString}=require('./registry-string.cjs');
 
 /* E601 engine fingerprints and their readers live in one registry (services/original-engines/registry.cjs) */
@@ -138,27 +139,27 @@ function steamCover(steam,appid){
   const hit=files.find(f=>typeof name==='string'?path.basename(f)===name:name.test(path.basename(f)));if(hit)return hit;}
  const old=path.join(steam,'appcache','librarycache',appid+'_library_600x900.jpg');return fs.existsSync(old)?old:'';
 }
-function steamGames(steam){
+function* steamCandidates(steam){
  steam=steamRoot(steam);
- if(!steam)return [];
- const out=[];for(const lib of steamLibraries(steam)){const apps=path.join(lib,'steamapps');let files=[];try{files=fs.readdirSync(apps).filter(n=>/^appmanifest_\d+\.acf$/i.test(n));}catch{}
+ if(!steam)return;
+ for(const lib of steamLibraries(steam)){const apps=path.join(lib,'steamapps');let files=[];try{files=fs.readdirSync(apps).filter(n=>/^appmanifest_\d+\.acf$/i.test(n));}catch{}
   for(const f of files){try{const t=fs.readFileSync(path.join(apps,f),'utf8');const appid=vdfValues(t,'appid')[0],name=vdfValues(t,'name')[0],dir=vdfValues(t,'installdir')[0];
    if(!appid||!dir||/^(228980|250820|1007|1070560|1391110|1493710|1628350|2180100)$/.test(appid)||/Steamworks|Redistributable|Proton|Steam Linux Runtime|SteamVR/i.test(name||''))continue;
-   const root=path.join(apps,'common',dir);if(fs.existsSync(root))out.push({source:'steam',appid,title:name||dir,root,cover:steamCover(steam,appid)});}catch{}}}
- return out;
+   const root=path.join(apps,'common',dir);if(fs.existsSync(root))yield {source:'steam',appid,title:name||dir,root,cover:steamCover(steam,appid)};}catch{}}}
 }
+const steamGames=steam=>Array.from(steamCandidates(steam));
 
 // Steam manifests also identify installations reached through ordinary folder settings.
 /* E-SteamOwned: Steam's install manifests are read by core/steam-owned.cjs (one reader for the scan and the launch) */
 function steamAppidFor(executable){const r=require('./steam-owned.cjs').steamOf(executable);return r?.installed?r.appid:'';}
 
 // ── Third-party folders: every sub-folder is one game (or the folder itself, if it is a game) ──────────────────
-function folderGames(folder){
- const out=[];let names=[];try{names=fs.readdirSync(folder);}catch{return out;}
- if(engineOf(folder))return [{source:'folder',title:label(folder),root:folder}];
- for(const n of names){const root=path.join(folder,n);try{if(!fs.statSync(root).isDirectory())continue;}catch{continue;}out.push({source:'folder',title:label(root),root});}
- return out;
+function* folderCandidates(folder){
+ let names=[];try{names=fs.readdirSync(folder);}catch{return;}
+ if(engineOf(folder)){yield {source:'folder',title:label(folder),root:folder};return;}
+ for(const n of names){const root=path.join(folder,n);try{if(!fs.statSync(root).isDirectory())continue;}catch{continue;}yield {source:'folder',title:label(root),root};}
 }
+const folderGames=folder=>Array.from(folderCandidates(folder));
 // Names to look a folder up by on VNDB. Downloaded folders are often "[160825][Nitroplus] 装甲悪鬼村正 DL版 Ver1.02":
 // dates, brand tags, edition and version words hide the title, so each is also tried with those removed, and the
 // longest Japanese/Chinese run on its own (user report 2026-11-09: a game never showed up in the library).
@@ -181,19 +182,42 @@ function label(root){
 
 // ── VNDB: confirms that an unknown game is a visual novel, and finds a title and cover for folder games ──────────
 const norm=s=>String(s||'').toLowerCase().normalize('NFKC').replace(/[\s\-_:：・~～!！?？'"「」『』【】()（）\[\]［］、。,.,…♪☆★]/g,'');
-async function vndb(title,strict){
- try{const r=await fetch('https://api.vndb.org/kana/vn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters:['search','=',title],fields:'title,alttitle,titles.title,image.url,image.sexual',sort:'searchrank',results:20}),signal:AbortSignal.timeout(8000)});
+function requestDeadline(ms,signal){
+ const timeout=AbortSignal.timeout(ms);
+ return signal?AbortSignal.any([signal,timeout]):timeout;
+}
+async function vndb(title,strict,signal,fetcher=fetch){
+ try{const r=await fetcher('https://api.vndb.org/kana/vn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters:['search','=',title],fields:'title,alttitle,titles.title,image.url,image.sexual',sort:'searchrank',results:20}),signal:requestDeadline(8000,signal)});
   if(!r.ok)return undefined;const data=await r.json();const want=norm(title);if(!want)return null;
   for(const vn of data.results||[]){const names=[vn.title,vn.alttitle,...(vn.titles||[]).map(t=>t.title)].map(norm).filter(Boolean);
    if(names.some(n=>n===want||(!strict&&want.length>=4&&(n.startsWith(want)||want.startsWith(n))&&Math.min(n.length,want.length)/Math.max(n.length,want.length)>=.5)))return {id:vn.id,title:vn.alttitle||vn.title,cover:vn.image?.url||''};}
   return null;}catch{return undefined;}
 }
-async function vndbSteam(appid){
+async function vndbSteam(appid,signal){
  if(!/^\d+$/.test(String(appid||'')))return null;
- try{const r=await fetch('https://api.vndb.org/kana/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters:['extlink','=',['steam',Number(appid)]],fields:'vns.id,vns.title,vns.alttitle,vns.image.url',results:5}),signal:AbortSignal.timeout(8000)});
+ try{const r=await fetch('https://api.vndb.org/kana/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters:['extlink','=',['steam',Number(appid)]],fields:'vns.id,vns.title,vns.alttitle,vns.image.url',results:5}),signal:requestDeadline(8000,signal)});
   if(!r.ok)return undefined;const d=await r.json();const vn=d.results?.[0]?.vns?.[0];return vn?{id:vn.id,title:vn.alttitle||vn.title,cover:vn.image?.url||''}:null;}catch{return undefined;}
 }
-async function download(url,file){try{const r=await fetch(url,{signal:AbortSignal.timeout(15000)});if(!r.ok)return false;fs.writeFileSync(file,Buffer.from(await r.arrayBuffer()));return true;}catch{return false;}}
+/* 2026-11-28 (owner: 1.4.26 游戏库刷新要等特别久) the VNDB answers a scan got, kept in data/config/library-lookups.json: a match
+   7 days, "no such work" 1 day, a failed ask never. A refresh asks VNDB again only for names it has not asked lately. */
+const LOOKUP_HIT=7*864e5,LOOKUP_MISS=864e5;
+class Lookups{
+ constructor(root,signal){this.signal=signal;this.file=path.join(root,'data','config','library-lookups.json');this.dirty=false;this.running=new Map();
+  try{const v=JSON.parse(fs.readFileSync(this.file,'utf8'));this.all=v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{this.all={};}}
+ get(key,ask){const e=this.all[key];if(e&&Date.now()-e.at<(e.v?LOOKUP_HIT:LOOKUP_MISS))return Promise.resolve(e.v);
+  if(this.running.has(key))return this.running.get(key);
+  const job=ask().then(v=>{if(v!==undefined){this.all[key]={at:Date.now(),v};this.dirty=true;}return v;}).finally(()=>this.running.delete(key));this.running.set(key,job);return job;}
+ vn(title,strict){return this.get('vn:'+(strict?1:0)+':'+title,()=>vndb(title,strict,this.signal));}
+ steam(appid){return this.get('steam:'+appid,()=>vndbSteam(appid,this.signal));}
+ save(){if(!this.dirty)return;try{const now=Date.now();for(const [k,e] of Object.entries(this.all))if(!e||now-e.at>LOOKUP_HIT)delete this.all[k];
+  fs.mkdirSync(path.dirname(this.file),{recursive:true});fs.writeFileSync(this.file+'.tmp',JSON.stringify(this.all));fs.renameSync(this.file+'.tmp',this.file);this.dirty=false;}catch{}}
+}
+/* runs job over the items, `limit` at a time */
+async function pool(items,limit,job,signal){let next=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(!signal?.aborted&&next<items.length){const item=items[next++];try{await job(item);}catch{}}}));}
+/* the names a folder game is looked up by on VNDB, in the order the scan asks them (it stops at the first match) */
+function lookupQueries(names){return [...new Set(names.flatMap(n=>[n,n.replace(/\s*[（(][^）)]*[）)]/g,'').trim(),...searchNames(n),...[...n.matchAll(/[（(]([^）)]+)[）)]/g)].map(m=>m[1])]).filter(Boolean))].slice(0,8);}
+const LOOKUPS_AT_ONCE=3;
+async function download(url,file,signal){try{const r=await fetch(url,{signal:requestDeadline(15000,signal)});if(!r.ok)return false;fs.writeFileSync(file,Buffer.from(await r.arrayBuffer()));return true;}catch{return false;}}
 
 const libraryStateFields=['autoSeries','localeAutoJapanese','localePath','setupDone','steamPath','folders','games','scanVersion','notGal'];
 const libraryScanFields=new Set(['games','scanVersion','notGal']);
@@ -210,6 +234,14 @@ class Library{
   const saved=this.read();for(const key of libraryStateFields)if(!libraryScanFields.has(key))this.state[key]=saved[key];this.persisted=librarySnapshot(this.state);return true;
  }catch{return false;}}
  load(){return {...this.state,games:this.state.games.map(playableGame)};}
+ async scanGames(items,signal){
+  const games=[];
+  for(const game of items){
+   games.push(playableGame(game));
+   if(games.length%8===0){await nextTurn();signal?.throwIfAborted();}
+  }
+  return games;
+ }
  async findSteam(){return {path:await findSteam()};}
  check(kind,value){
   const input=String(value||'').trim(),p=kind==='steam'?steamRoot(input):input;if(!p)return {ok:false,message:'未填写'};
@@ -220,20 +252,44 @@ class Library{
  settings(v){this.state.steamPath=steamRoot(String(v.steamPath||'').trim());this.state.folders=String(v.folders||'').split(/[;\n]/).map(s=>s.trim()).filter(Boolean);this.state.setupDone=v.setupDone!==false;this.write(['steamPath','folders','setupDone']);return this.state;}
  // Scans Steam and the folders; returns games with engine, hook state, program and a cover file inside Tomoyo's
  // covers folder (Tomoyo only reads images there). Known games keep their media id and confirmed hook state.
- async scan(progress=()=>{},{incremental=false}={}){
+ /* 2026-11-28 (owner: 1.4.26 游戏库刷新要等特别久) network:false is the pass the refresh button waits for: it asks nothing on the
+    network. A game already in the library with the same program is kept as it is, a new game of a known engine is listed under its
+    folder name, and a folder only VNDB can confirm waits. this.lookups counts what was left for the network pass, which the service
+    runs right after in the background (services/runtime.cjs library_scan); that pass asks VNDB a few folders at a time and keeps
+    the answers (Lookups), so a later refresh asks again only for names it has not asked lately. */
+ async scan(progress=()=>{},{incremental=false,network=true,signal}={}){
+  const state=this.state;
+  this.lookups=0;const lookups=new Lookups(this.logRoot,signal),covers=[];
   // Folders in the user's game folders that could not be confirmed as visual novels (unknown engine and no VNDB
   // match) are reported instead of vanishing, so the library can offer to add them by hand.
   this.unconfirmed=[];this.confirmedFolderMatches=new Set();
   require('./steam-owned.cjs')._internal.cache.clear();
-  const found=[],skipped=[];this.restorable=new Map();if(this.state.steamPath)found.push(...steamGames(this.state.steamPath));for(const f of this.state.folders)found.push(...folderGames(f));
-  const known=new Map(this.state.games.map(g=>[String(g.dir||'').toLowerCase(),g]));if(!this.state.notGal)this.state.notGal={};const games=[],scanned=new Set();let i=0;
+  const found=[],skipped=[];this.restorable=new Map();
+  for(const source of [steamCandidates(state.steamPath),...state.folders.map(folderCandidates)]){
+   for(const candidate of source){found.push(candidate);if(found.length%8===0){await nextTurn();if(signal?.aborted)return;}}
+  }
+  const known=new Map(state.games.map(g=>[String(g.dir||'').toLowerCase(),g]));if(!state.notGal)state.notGal={};const games=[],scanned=new Set();let i=0;
   try{fs.mkdirSync(this.coverDir,{recursive:true});}catch{}
-  for(const c of found){progress({done:i++,total:found.length,title:c.title});
+  /* the network pass asks VNDB for every folder that needs it, LOOKUPS_AT_ONCE at a time; the loop below then reads the answers */
+  if(network){const asks=[],seen=new Set();
+   for(const [index,c] of found.entries()){if(index)await nextTurn();if(signal?.aborted)return;
+    const rootKey=c.root.toLowerCase();if(seen.has(rootKey))continue;seen.add(rootKey);
+    let stamp=0;try{stamp=Math.round(fs.statSync(c.root).mtimeMs);}catch{}if(state.notGal[rootKey]===stamp&&!known.has(rootKey))continue;
+    const g=findGame(c.root);if(!g?.exe)continue;const previous=known.get(g.dir.toLowerCase());
+    if(incremental&&previous&&!previous.steamRejected&&!previous.pendingLookup&&String(previous.exe).toLowerCase()===g.exe.toLowerCase())continue;
+    const appid=c.appid||steamAppidFor(g.exe);
+    if(appid)asks.push(()=>lookups.steam(appid));
+    else if(!g.engine||g.engine.hook===null||c.source==='folder'){const names=[...new Set([c.source==='folder'&&g.dir!==c.root?label(g.dir):'',c.title].filter(Boolean))];
+     asks.push(async()=>{for(const n of lookupQueries(names))if(await lookups.vn(n,false))break;});}}
+   await pool(asks,LOOKUPS_AT_ONCE,ask=>ask(),signal);
+   if(signal?.aborted)return;}
+  for(const c of found){if(i)await nextTurn();if(signal?.aborted)return;
+   progress({done:i++,total:found.length,title:c.title});
    if(scanned.has(c.root.toLowerCase()))continue;
    scanned.add(c.root.toLowerCase());
    // Folders already found not to be a visual novel are skipped until their contents change (start-up checks stay fast).
    const stamp=(()=>{try{return Math.round(fs.statSync(c.root).mtimeMs);}catch{return 0;}})(),rootKey=c.root.toLowerCase();
-   if(this.state.notGal[rootKey]===stamp&&!known.has(rootKey)){scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:c.root,result:'skipped',why:'not-gal-cached'});if(c.source==='folder')this.unconfirmed.push({title:c.title,dir:c.root});continue;}
+   if(state.notGal[rootKey]===stamp&&!known.has(rootKey)){scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:c.root,result:'skipped',why:'not-gal-cached'});if(c.source==='folder')this.unconfirmed.push({title:c.title,dir:c.root});continue;}
    const g=findGame(c.root);
    // A visual-novel folder whose only program is a translated edition (CLANNAD's clannadFV_sc.exe, the original REALLIVE.EXE
    // moved aside by the patch) is kept as a library game in that language; the game language dialog offers the original.
@@ -247,43 +303,59 @@ class Library{
     if(appid){c.source='steam';c.appid=appid;}
     const previous=known.get(g.dir.toLowerCase());
     const steamTrusted=c.source!=='steam'||String(previous?.appid||'')===c.appid&&previous?.vndbSteamAppid===c.appid&&(previous.vndbId||g.engine&&!g.engine.generic);
-    if(incremental&&previous&&!previous.steamRejected&&steamTrusted&&String(previous.exe).toLowerCase()===g.exe.toLowerCase()){
+    if(previous&&String(previous.exe).toLowerCase()===g.exe.toLowerCase()&&(!network||incremental&&!previous.steamRejected&&steamTrusted&&!previous.pendingLookup)){
+     if(previous.pendingLookup)this.lookups++;
      games.push({...previous,missing:false,engine:g.engine?.name||previous.engine||'',hook:previous.hook==='verified'?'verified':hookState(g.engine),variants:c.source==='folder'?findVariants(c.root):c.source==='steam'?steamParts(g.dir,g.exe,c.title):previous.variants||[]});scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:g.dir,exe:g.exe,result:'kept',engine:g.engine?.name||previous.engine||''});continue;
     }
    // A folder game is named after its game folder when that is deeper (E:GAL素晴日素晴らしき日々HD版 -> 素晴らしき日々).
    const names=[...new Set([c.source==='folder'&&g.dir!==c.root?label(g.dir):'',c.title].filter(Boolean))];
-   let vn=null,lookupFailed=false;const queries=[...new Set(names.flatMap(n=>[n,n.replace(/\s*[（(][^）)]*[）)]/g,'').trim(),...searchNames(n),...[...n.matchAll(/[（(]([^）)]+)[）)]/g)].map(m=>m[1])]).filter(Boolean))].slice(0,8);if(c.source==='steam'){const hit=await vndbSteam(c.appid);if(hit===undefined)lookupFailed=true;else if(hit)vn=hit;}
-   if(c.source!=='steam'&&!vn&&(!g.engine||g.engine.hook===null||c.source==='folder'))for(const n of queries){const result=await vndb(n,false);if(result===undefined)lookupFailed=true;else if(result){vn=result;break;}}
+   let vn=null,lookupFailed=false;const queries=lookupQueries(names);
+   if(!network){this.lookups++;lookupFailed=true;}
+   else{if(c.source==='steam'){const hit=await lookups.steam(c.appid);if(hit===undefined)lookupFailed=true;else if(hit)vn=hit;}
+    if(c.source!=='steam'&&!vn&&(!g.engine||g.engine.hook===null||c.source==='folder'))for(const n of queries){const result=await lookups.vn(n,false);if(result===undefined)lookupFailed=true;else if(result){vn=result;break;}}}
    if(c.source==='folder'&&vn?.id)this.confirmedFolderMatches.add(g.dir);
    if(!vn&&lookupFailed&&c.source==='steam'&&previous?.appid===c.appid&&previous.vndbSteamAppid===c.appid&&previous.vndbId)vn={id:previous.vndbId,title:previous.names?.[1]||previous.title};
    // Steam also installs software. An AppID link or a specific visual-novel engine confirms an automatic entry.
    if((!g.engine||g.engine.generic)&&!vn){
     if(!lookupFailed){
-     this.state.notGal[rootKey]=stamp;
+     state.notGal[rootKey]=stamp;
      if(c.source==='steam'&&previous){
       games.push(previous.source==='manual'?{...previous,missing:false}:{...previous,steamRejected:true,vndbId:null,vndbSteamAppid:null,missing:false});
      }
     }
+    if(!network){/* left for the network pass; a game already listed stays as it was until then */
+     if(previous)games.push({...previous,missing:false});
+     scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:g.dir,exe:g.exe,result:'waiting',why:'network-pass',engine:g.engine?.name||''});continue;}
     scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:g.dir,exe:g.exe,result:'skipped',why:lookupFailed?'vndb-unreachable':'not-gal',engine:g.engine?.name||''});
     if(c.source==='folder')this.unconfirmed.push({title:c.title,dir:g.dir,exe:g.exe});
     continue;
-   }delete this.state.notGal[rootKey];
+   }delete state.notGal[rootKey];
    const old=known.get(g.dir.toLowerCase())||{};const key=crypto.createHash('sha1').update(g.dir.toLowerCase()).digest('hex').slice(0,16);
    const identityChanged=c.source==='steam'&&String(old.vndbId||'')!==String(vn?.id||'');
    let cover=!identityChanged&&old.cover&&fs.existsSync(old.cover)?old.cover:'';
-   if(!cover){const target=path.join(this.coverDir,'tome-'+key+'.jpg');
+   if(!cover){const target=path.join(this.coverDir,'megulit-'+key+'.jpg');
     if(c.cover){try{fs.copyFileSync(c.cover,target);cover=target;}catch{}}
-    else if(vn?.cover&&await download(vn.cover,target))cover=target;}
-   games.push({key,source:old.source==='manual'?'manual':c.source,appid:c.appid||null,title:c.source==='steam'?c.title:(vn?.title||names[0]),names:[...new Set([...names,vn?.title].filter(Boolean))],dir:g.dir,exe:g.exe,engine:g.engine?.name||'',
+    else if(vn?.cover){cover=target;covers.push({url:vn.cover,target,key});}}
+   games.push({key,source:old.source==='manual'?'manual':c.source,appid:c.appid||null,...(network?{}:{pendingLookup:true}),title:c.source==='steam'?c.title:(vn?.title||names[0]),names:[...new Set([...names,vn?.title].filter(Boolean))],dir:g.dir,exe:g.exe,engine:g.engine?.name||'',
     hook:old.hook==='verified'?'verified':hookState(g.engine),vndbId:vn?.id||(c.source==='steam'?null:old.vndbId)||null,cover,mediaId:old.mediaId||null,
     ...(c.source==='steam'?{vndbSteamAppid:!lookupFailed||vn?c.appid:null,steamRejected:false}:{}),
     variants:c.source==='folder'?findVariants(c.root):c.source==='steam'?steamParts(g.dir,g.exe,c.title):[],...(g.translated?{contentLanguage:g.translated}:{})});
    scanLog(this.logRoot,{source:c.source,appid:c.appid||'',title:c.title,dir:g.dir,exe:g.exe,result:'added',engine:g.engine?.name||'',vndb:vn?.id||'',parts:games[games.length-1].variants.length||undefined});}
+  /* the covers the network pass found, LOOKUPS_AT_ONCE at a time; a game whose cover did not come keeps none */
+  await pool(covers,LOOKUPS_AT_ONCE,async c=>{if(!await download(c.url,c.target,signal)){const g=games.find(x=>x.key===c.key);if(g)g.cover='';}},signal);
+  if(signal?.aborted)return;
   progress({done:found.length,total:found.length,title:''});
   // Games found earlier that are now gone are kept (their media entries stay), only marked missing.
-  for(const old of this.state.games)if(!games.some(g=>g.dir.toLowerCase()===String(old.dir||'').toLowerCase()))games.push({...old,missing:old.source==='manual'?!fs.existsSync(old.exe):true});
-  const latest=this.read();for(const key of ['steamPath','folders','localeAutoJapanese','localePath','autoSeries'])if(latest[key]!==undefined)this.state[key]=latest[key];
-  this.state.scanVersion=5;this.state.games=games;this.write();return games.concat(skipped);
+  const listed=new Set(games.map(g=>g.dir.toLowerCase()));
+  for(const old of state.games){
+   const dir=String(old.dir||'').toLowerCase();
+   if(!listed.has(dir)){listed.add(dir);games.push({...old,missing:old.source==='manual'?!fs.existsSync(old.exe):true});}
+  }
+  const latest=this.read();for(const key of ['steamPath','folders','localeAutoJapanese','localePath','autoSeries'])if(latest[key]!==undefined)state[key]=latest[key];
+  const verified=new Set(latest.games.filter(g=>g.exe&&g.hook==='verified').map(g=>g.exe.toLowerCase()));
+  for(const game of games)if(game.exe&&verified.has(game.exe.toLowerCase()))game.hook='verified';
+  lookups.save();
+  state.scanVersion=5;state.games=games;this.state=state;this.write();return games.concat(skipped);
  }
  manualAdd(value){
   const exe=path.resolve(String(value?.exe||'').trim());if(!/\.exe$/i.test(exe)||!fs.existsSync(exe)||!fs.statSync(exe).isFile())throw Error('请选择现有游戏 exe 文件');
@@ -324,19 +396,19 @@ class Library{
   if(!g||g.hook==='verified')return false;g.hook='verified';this.write();return true;
  }
 }
-// Fetch synopses from VNDB and Moegirlpedia and cache them in config/synopsis.json.
+// Fetch synopses from VNDB, Moegirlpedia and Bangumi and cache them in config/synopsis.json.
 const clean=s=>String(s||'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/(p|h\d|li|div)>/gi,'\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'")
  .replace(/\[url=[^\]]*\]([^[]*)\[\/url\]/gi,'$1').replace(/\[\/?(b|i|u|s|spoiler|quote|raw|code)\]/gi,'').replace(/\[From [^\]]+\]\s*$/i,'').replace(/\r/g,'').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
-async function vndbText(id,titles){
- let filters=id?['id','=',/^v/i.test(id)?id:'v'+id]:null;if(!filters){for(const t of titles){const vn=await vndb(t,true);if(vn){filters=['id','=',vn.id];break;}}}if(!filters)return '';
- try{const r=await fetch('https://api.vndb.org/kana/vn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters,fields:'description,alttitle,title,titles.title,aliases'}),signal:AbortSignal.timeout(9000)});if(!r.ok)return '';const v=(await r.json()).results?.[0];return {text:clean(v?.description||''),alttitle:v?.alttitle||'',names:[v?.title,v?.alttitle,...(v?.titles||[]).map(x=>x.title),...(v?.aliases||[])].filter(x=>typeof x==='string'&&x)};}catch{return '';}
+async function vndbText(id,titles,{fetcher=fetch,signal}={}){
+ let filters=id?['id','=',/^v/i.test(id)?id:'v'+id]:null;if(!filters){for(const t of titles){signal?.throwIfAborted();const vn=await vndb(t,true,signal,fetcher);if(vn){filters=['id','=',vn.id];break;}}}if(!filters)return '';
+ try{const r=await fetcher('https://api.vndb.org/kana/vn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filters,fields:'description,alttitle,title,titles.title,aliases'}),signal:AbortSignal.timeout(9000)});if(!r.ok)return '';const v=(await r.json()).results?.[0];return {text:clean(v?.description||''),alttitle:v?.alttitle||'',names:[v?.title,v?.alttitle,...(v?.titles||[]).map(x=>x.title),...(v?.aliases||[])].filter(x=>typeof x==='string'&&x)};}catch{return '';}
 }
 // Machine translation for a language no source has (free Google endpoint, kept apart from the dialogue translator so
 // a synopsis never becomes context for the next game line).
-async function machine(text,lang,source='auto'){
+async function machine(text,lang,source='auto',network={}){
  try{
   const output=[];
-  for(const part of text.match(/.{1,3500}/gsu)||[])output.push(await require('./translate.cjs').translateFree(part,{source,target:lang}));
+  for(const part of text.match(/.{1,3500}/gsu)||[])output.push(await require('./translate.cjs').translateFree(part,{...network,source,target:lang}));
   return output.join('\n');
  }catch{return '';}
 }
@@ -351,7 +423,8 @@ async function moegirlText(titles,{fetcher=globalThis.fetch,timeout=8000}={}){
 }
 class Synopses{
  constructor(layout,options={}){
-  this.lookup=options.lookup||vndbText;this.moegirl=options.moegirl||moegirlText;this.translate=options.translate||machine;
+  this.network={fetcher:options.fetcher,signal:options.signal};
+  this.lookup=options.lookup||vndbText;this.moegirl=options.moegirl||moegirlText;this.bangumi=options.bangumi||(titles=>require('./bangumi.cjs').work(titles));this.translate=options.translate||machine;
   this.file=path.join(layout.config,'synopsis.json');this.running=new Map();
  }
  read(){try{return JSON.parse(fs.readFileSync(this.file,'utf8'))||{};}catch{return {};}}
@@ -370,33 +443,40 @@ class Synopses{
   let entry=policy.forWork(this.read()[id],a);
   // Retry a missing translation after ten minutes. A choice between providers never invalidates the shared entry.
   const age=Date.now()-(entry?.at||0);
-  if(a.refresh||!entry||(!entry[lang]&&age>600000)||entry.policy!==policy.POLICY||entry.mg!==1||age>86400000){
+  if(a.refresh||!entry||(!entry[lang]&&age>600000)||entry.policy!==policy.POLICY||entry.mg!==1||entry.bg!==1||age>86400000){
    const job=this.fetch(a,entry).finally(()=>this.running.delete(id));this.running.set(id,job);
    entry=await job;
   }
-  return policy.views(entry,lang,a.moegirl).synopsis;
+  return policy.views(entry,lang,a.sources||a.moegirl).synopsis;
  }
  async fetch(a,previous){
   const {approved,POLICY}=require('./synopsis-policy.cjs'),old=previous||{};
   const titles=[...new Set((a.titles||[]).map(String).filter(Boolean))];
-  const out={at:Date.now(),policy:POLICY,mg:1,src:{},vndbId:String(a.vndbId||'')};
+  const out={at:Date.now(),policy:POLICY,mg:1,bg:1,src:{},vndbId:String(a.vndbId||'')};
   if(a.appid)out.steamIdentity=a.appid+':'+out.vndbId;
   const put=(lang,text,source)=>{if(text&&!out[lang]){out[lang]=text;out.src[lang]=source;}};
-  const vn=a.appid&&!a.vndbId?null:await this.lookup(a.vndbId,a.appid?[]:titles);
+  this.network.signal?.throwIfAborted();
+  const vn=a.appid&&!a.vndbId?null:await this.lookup(a.vndbId,a.appid?[]:titles,this.network);
+  this.network.signal?.throwIfAborted();
   if(vn?.text)put('en',vn.text.slice(0,20000),'VNDB');
   if(vn?.alttitle)titles.push(vn.alttitle);
   if(vn?.names)titles.push(...vn.names);
-  const mg=await this.moegirl(titles);
+  /* Bangumi is matched by the names VNDB gives first (its original name), then the library's; see core/bangumi.cjs */
+  const [mg,bg]=await Promise.all([this.moegirl(titles,this.network),this.bangumi([vn?.alttitle,...(vn?.names||[]),...titles].filter(Boolean))]);
+  this.network.signal?.throwIfAborted();
+  if(bg?.text)out.bangumi={text:bg.text,src:bg.source,lang:bg.lang,id:bg.id,url:bg.url,name:bg.name,nameCn:bg.nameCn,cover:bg.cover,score:bg.score,votes:bg.votes,developer:bg.developer};
+  else if(old.bangumi?.text)out.bangumi=old.bangumi;
   if(mg?.text)out.moegirl={text:mg.text,src:MOEGIRL_SOURCE,title:mg.title};
   else if(old.moegirl?.text)out.moegirl=old.moegirl;
   const changed=out.en&&old.en&&out.en!==old.en;
   const keep=lang=>approved(old.src?.[lang])&&!(changed&&/^VNDB.*(?:机翻|MT)/i.test(old.src[lang]));
   await Promise.all(['zh','ja'].map(async lang=>{
    if(!out.en||(old[lang]&&keep(lang)&&!/机翻|MT/.test(old.src[lang])))return;
-   const text=await this.translate(out.en,lang,'en');
+   const text=await this.translate(out.en,lang,'en',this.network);
    if(text&&text.trim()!==out.en.trim())put(lang,text,'VNDB · 机翻');
   }));
   for(const lang of ['zh','en','ja'])if(keep(lang))put(lang,old[lang],old.src[lang]);
+  this.network.signal?.throwIfAborted();
   this.write(String(a.mediaId),out);
   return out;
  }

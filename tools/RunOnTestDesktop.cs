@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 // GUI fixtures can create a window long after the test process starts. Give the
 // whole process tree a private desktop before any of its code runs.
@@ -18,6 +19,11 @@ internal static class RunOnTestDesktop {
     }
     [StructLayout(LayoutKind.Sequential)]
     struct ProcessInfo { public IntPtr Process, Thread; public uint Pid, Tid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JobAccounting {
+        public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+        public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct JobLimits {
         public long PerProcessTime, PerJobTime;
@@ -42,6 +48,14 @@ internal static class RunOnTestDesktop {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool SetInformationJobObject(IntPtr job, int kind, ref JobLimits limits, uint size);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateJobObject(IntPtr job, uint code);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int kind, out JobAccounting info, uint size, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int kind, [Out] byte[] info, int size, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForMultipleObjects(uint count,IntPtr[] handles,bool all,uint ms);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
@@ -65,37 +79,124 @@ internal static class RunOnTestDesktop {
         return result.Append('\\',2*slashes).Append('"').ToString();
     }
 
+    const uint KillOnClose = 0x2000, LimitActiveProcesses = 0x8;
+
+    static void SetJobLimits(IntPtr job, uint flags) {
+        var limits = new JobLimits { Flags = flags, ActiveProcessLimit = 0 };
+        if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(JobLimits))))
+            throw Error("SetInformationJobObject");
+    }
+
+    static uint ActiveProcesses(IntPtr job) {
+        JobAccounting state;
+        if (!QueryInformationJobObject(job, 1, out state, (uint)Marshal.SizeOf(typeof(JobAccounting)), IntPtr.Zero))
+            throw Error("Query browser job");
+        return state.ActiveProcesses;
+    }
+
+    static void TerminateBrowserTree(IntPtr job) {
+        // TerminateJobObject can clear the PID list while msedge still holds its
+        // profile database. Block new children and retain waitable handles first.
+        SetJobLimits(job, KillOnClose | LimitActiveProcesses);
+        uint active = ActiveProcesses(job);
+        if (active == 0) return;
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST starts with two DWORDs, then ULONG_PTR PIDs.
+        var ids = new byte[checked(8 + (int)active * IntPtr.Size)];
+        if (!QueryInformationJobObject(job, 3, ids, ids.Length, IntPtr.Zero))
+            throw Error("List browser job members");
+        var members = new IntPtr[BitConverter.ToInt32(ids, 4)];
+        try {
+            for (int i = 0; i < members.Length; i++) {
+                uint pid = BitConverter.ToUInt32(ids, 8 + i * IntPtr.Size);
+                members[i] = OpenProcess(0x101000, false, pid); // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+                if (members[i] == IntPtr.Zero) {
+                    if (Marshal.GetLastWin32Error() == 87) continue; // PID exited since the snapshot.
+                    throw Error("Open browser job member");
+                }
+                bool member;
+                if (!IsProcessInJob(members[i], job, out member)) throw Error("Check browser job member");
+                if (!member) { // The PID was reused outside this job.
+                    CloseHandle(members[i]);
+                    members[i] = IntPtr.Zero;
+                }
+            }
+            if (!TerminateJobObject(job, 2)) throw Error("Terminate browser job");
+            foreach (IntPtr member in members)
+                if (member != IntPtr.Zero && WaitForSingleObject(member, uint.MaxValue) != 0)
+                    throw Error("Wait for browser process exit");
+        } finally {
+            foreach (IntPtr member in members) if (member != IntPtr.Zero) CloseHandle(member);
+        }
+    }
+
+    // Headless Edge can hand off to another PID. EOF on the private control pipe
+    // requests a forced stop even if startup never got as far as opening CDP.
+    static void WaitForTree(IntPtr job, IntPtr root, IntPtr owner) {
+        using (var stop = new ManualResetEvent(false)) {
+            var control = new Thread(() => {
+                try { Console.OpenStandardInput().ReadByte(); }
+                catch (IOException) { } // The owner closed the other end.
+                try { stop.Set(); }
+                catch (ObjectDisposedException) { }
+            });
+            control.IsBackground = true;
+            control.Start();
+            var stopHandle = stop.SafeWaitHandle.DangerousGetHandle();
+            uint wake = WaitForMultipleObjects(3, new[]{root, owner, stopHandle}, false, uint.MaxValue);
+            if (wake > 2) throw Error("Wait for browser");
+            if (wake == 0) {
+                var cancel = new[]{owner, stopHandle};
+                for (;;) {
+                    if (ActiveProcesses(job) == 0) return;
+                    uint result = WaitForMultipleObjects(2, cancel, false, 50);
+                    if (result <= 1) break;
+                    if (result != 258) throw Error("Wait for browser teardown");
+                }
+            }
+            TerminateBrowserTree(job);
+        }
+    }
+
     static int Main(string[] args) {
         uint parentPid;
-        if(args.Length<2 || !uint.TryParse(args[0],out parentPid) || !Path.IsPathRooted(args[1])) {
-            Console.Error.WriteLine("Usage: RunOnTestDesktop <parent pid> <absolute executable path> [arguments]");
+        bool waitTree = args.Length > 1 && args[1] == "--wait-tree";
+        int app = waitTree ? 2 : 1;
+        if(args.Length<=app || !uint.TryParse(args[0],out parentPid) || !Path.IsPathRooted(args[app])) {
+            Console.Error.WriteLine("Usage: RunOnTestDesktop <parent pid> [--wait-tree] <absolute executable path> [arguments]");
             return 2;
         }
-        string desktopName="MeguLitTest-"+Guid.NewGuid().ToString("N");
+        string desktopName=null;
         IntPtr desktop=IntPtr.Zero, job=IntPtr.Zero, parent=IntPtr.Zero;
         var child=new ProcessInfo();
         bool completed=false;
         try {
             parent=OpenProcess(0x00100000,false,parentPid); // SYNCHRONIZE
             if(parent==IntPtr.Zero)throw Error("Open parent process");
-            desktop=CreateDesktop(desktopName,IntPtr.Zero,IntPtr.Zero,0,0x10000000,IntPtr.Zero);
-            if(desktop==IntPtr.Zero)throw Error("CreateDesktop");
+            if(!waitTree) {
+                desktopName="MeguLitTest-"+Guid.NewGuid().ToString("N");
+                desktop=CreateDesktop(desktopName,IntPtr.Zero,IntPtr.Zero,0,0x10000000,IntPtr.Zero);
+                if(desktop==IntPtr.Zero)throw Error("CreateDesktop");
+            }
             job=CreateJobObject(IntPtr.Zero,IntPtr.Zero);
             if(job==IntPtr.Zero)throw Error("CreateJobObject");
-            var limits=new JobLimits { Flags=0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(JobLimits))))
-                throw Error("SetInformationJobObject");
-            var startup=new StartupInfo {
-                Size=Marshal.SizeOf(typeof(StartupInfo)), Desktop=desktopName, Flags=0x100, // STARTF_USESTDHANDLES
-                Input=GetStdHandle(-10), Output=GetStdHandle(-11), Error=GetStdHandle(-12)
-            };
+            SetJobLimits(job, KillOnClose);
+            var startup=new StartupInfo { Size=Marshal.SizeOf(typeof(StartupInfo)), Desktop=desktopName };
+            if(!waitTree) {
+                startup.Flags=0x100; // STARTF_USESTDHANDLES
+                startup.Input=GetStdHandle(-10); startup.Output=GetStdHandle(-11); startup.Error=GetStdHandle(-12);
+            }
             const uint CREATE_SUSPENDED=4, CREATE_NO_WINDOW=0x08000000;
             string[] commandArgs=Array.ConvertAll(args,Quote);
-            var command=new StringBuilder(string.Join(" ",commandArgs,1,commandArgs.Length-1));
-            if(!CreateProcess(args[1],command,IntPtr.Zero,IntPtr.Zero,true,CREATE_SUSPENDED|CREATE_NO_WINDOW,
+            var command=new StringBuilder(string.Join(" ",commandArgs,app,commandArgs.Length-app));
+            if(!CreateProcess(args[app],command,IntPtr.Zero,IntPtr.Zero,!waitTree,CREATE_SUSPENDED|CREATE_NO_WINDOW,
                 IntPtr.Zero,null,ref startup,out child))throw Error("CreateProcess");
             if(!AssignProcessToJobObject(job,child.Process))throw Error("AssignProcessToJobObject");
             if(ResumeThread(child.Thread)==uint.MaxValue)throw Error("ResumeThread");
+            if(waitTree) {
+                WaitForTree(job,child.Process,parent);
+                completed=true;
+                return 0;
+            }
             uint signaled=WaitForMultipleObjects(2,new[]{child.Process,parent},false,uint.MaxValue);
             if(signaled==1)return 2; // parent was cancelled
             uint code;

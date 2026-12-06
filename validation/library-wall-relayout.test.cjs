@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
+process.env.MEGULIT_RELAY_BASE??='off';/* the service it starts never reaches the real relay (tools/no-live-relay.cjs) */
 // E426: switching the library from the simple list to the infinite wall drew only the top two rows until the next
 // resize. The wall's row range mirrored the space above the search capsule, which is still gliding mid-switch.
 const test = require('node:test');
@@ -33,8 +34,8 @@ test('the wall measures again after layout settles and after the switch glide', 
   assert.match(grimoire, /settle=requestAnimationFrame\(\(\)=>\{settle=requestAnimationFrame\(\(\)=>\{settle=0;measure\(\);queue\(\);\}\);\}\)/);
   assert.match(grimoire, /pod\?\.addEventListener\('transitionend',\(\)=>\{measure\(\);queue\(\);\},\{signal\}\)/);
   assert.match(grimoire, /cancelAnimationFrame\(settle\)/);
-  assert.match(motion, /for\(const \[el,saved\] of restores\)for\(const \[key,value\] of saved\)el\.style\[key\]=value/);
-  assert.match(motion, /if\(view!=='list'&&alive\(next\)\)remeasure\(\)/);
+  assert.match(motion, /finally\(\(\)=>\{now\.style\.transition='';if\(toWall\)remeasure\(\);\}\)/);
+  assert.match(motion, /if\(toWall\)setTimeout\(remeasure,760\)/);
 });
 
 test('the service exits on its own when the host is gone, even if stopping hangs', () => {

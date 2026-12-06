@@ -6,7 +6,7 @@
    exactly the term (never a tokenizer guess). No relay / no data → {state:'not-configured'|'error'|'empty'}. */
 const fs=require('node:fs'),path=require('node:path');
 const relay=require('./relay-config.cjs');
-const {MAX_PARAS,MAX_CHARS}=require('./news-article.cjs');
+const {MAX_PARAS,MAX_CHARS,isNatalie}=require('./news-article.cjs');
 const TRANSLATION_CHARS=2000;
 const TIMEOUT=8000,GLOSS_BUDGET=4000;
 const str=(v,n)=>typeof v==='string'?v.slice(0,n):'';
@@ -29,7 +29,7 @@ const DROPPED_SOURCES=new Set(['inside']);
 const blocked=n=>DROPPED_SOURCES.has(String(n?.sourceId||''))||String(n?.source||'')==='インサイド'||REAL_PEOPLE.test([n?.title,n?.summary,...(Array.isArray(n?.tags)?n.tags:[])].map(x=>String(x||'')).join(' '))||BLOCKED.test([n?.title,n?.summary,...(Array.isArray(n?.tags)?n.tags:[])].map(x=>String(x||'')).join(' '));
 const sensitive=n=>SENSITIVE.test(String(n.title||'')+' '+String(n.summary||''));
 function cleanNews(d){
- const items=(Array.isArray(d?.items)?d.items:[]).filter(n=>!blocked(n)).slice(0,120).map(n=>({sensitive:sensitive({title:n?.title,summary:n?.summary}),fulltext:n?.fulltext===true,cat:n?.cat==='acg'?'acg':'gal',title:str(n?.title,160),link:link(n?.link),date:str(n?.date,30),source:str(n?.source,40),sourceId:str(n?.sourceId,20),summary:str(n?.summary,160),image:/^\/api\/news\/img\/[0-9a-f]{32}$/.test(String(n?.image||''))?n.image:''})).filter(n=>n.title&&n.link);
+ const items=(Array.isArray(d?.items)?d.items:[]).filter(n=>!blocked(n)).slice(0,120).map(n=>({sensitive:sensitive({title:n?.title,summary:n?.summary}),fulltext:n?.fulltext===true,cat:['acg','ln'].includes(n?.cat)?n.cat:'gal',title:str(n?.title,160),link:link(n?.link),date:str(n?.date,30),source:str(n?.source,40),sourceId:str(n?.sourceId,20),summary:str(n?.summary,160),image:/^\/api\/news\/img\/[0-9a-f]{32}$/.test(String(n?.image||''))?n.image:'',...(PUBLIC_IMG.test(String(n?.imageUrl||''))&&String(n.imageUrl).includes('/'+String(n?.image||'').slice(14)+'.')?{imageUrl:n.imageUrl}:{})})).filter(n=>n.title&&n.link);
  return {items,sources:(Array.isArray(d?.sources)?d.sources:[]).filter(s=>!DROPPED_SOURCES.has(String(s?.id||''))).slice(0,10).map(s=>({id:str(s?.id,20),name:str(s?.name,40)})),updatedAt:str(d?.updatedAt,30)||null};
 }
 /* the local dictionary is Chinese: its first line, first two senses, make the short gloss beside a hot word.
@@ -57,15 +57,42 @@ let trCache=null;
 function trLoad(root){if(trCache)return trCache;trCache=new Map();try{for(const [k,v] of Object.entries(JSON.parse(fs.readFileSync(trFile(root),'utf8'))))trCache.set(k,v);}catch{}return trCache;}
 function trSave(root){const f=trFile(root);if(!f)return;try{const all=[...trLoad(root)].slice(-3000);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(Object.fromEntries(all)));}catch{}}
 async function translateList(root,runtime,list,goal,options={}){
- const cache=trLoad(root),key=t=>goal+'|'+t,val=v=>typeof v==='string'?{t:v,e:''}:v||{t:'',e:''},out=list.map(t=>t.trim()?val(cache.get(key(t))).t:'');
+ const source=['ja','zh-CN','en','auto'].includes(options.source)?options.source:'ja';
+ if(['google','model','api'].includes(options.mode)){
+  const mode=options.mode;
+  const free=options.translateFree||require('../core/translate.cjs').translateFree;
+  const texts=[];
+  let error;
+  for(const text of list){
+   try{
+    texts.push(!text.trim()?'':mode==='google'
+      ? await free(text,{source,target:goal,preferred:'google-only',fetcher:options.fetch||fetch})
+      : await runtime.reviewTranslate(text,goal,mode));
+   }catch(e){
+    if(e?.message==='NOVEL_TRANSLATION_API_NOT_CONFIGURED')throw e;
+    error=String(e?.message||e);
+    texts.push('');
+   }
+  }
+  return {texts,engine:mode,error};
+ }
+ const namespace=options.followSoftware?'novel|'+source+'|':source==='ja'?'':source+'|';
+ const cache=trLoad(root),key=t=>namespace+goal+'|'+t,val=v=>typeof v==='string'?{t:v,e:''}:v||{t:'',e:''},out=list.map(t=>t.trim()?val(cache.get(key(t))).t:'');
  const cachedEngines=new Set(list.map(t=>val(cache.get(key(t))).e).filter(Boolean));
  const todo=list.map((t,i)=>i).filter(i=>list[i].trim()&&!out[i]);if(!todo.length)return {texts:out,engine:[...cachedEngines].join('+')||'cache'};
  let engine='',reason='';
- let reviews;try{reviews=runtime?.reviews?.({daily:true});}catch(e){reason=String(e?.message||e);}
+ let reviews;try{
+  if(options.followSoftware && source==='ja' && runtime?.reviewTranslate){
+   reviews={translate:async (batch,target)=>{
+    const texts=[];for(const text of batch)texts.push(await runtime.reviewTranslate(text,target,'follow').catch(()=>''));
+    return {texts};
+   }};
+  }else if(!options.followSoftware) reviews=runtime?.reviews?.({daily:true});
+ }catch(e){reason=String(e?.message||e);}
  if(reviews)for(let start=0;start<todo.length;start+=60){
   const batch=todo.slice(start,start+60);
   try{
-   const result=await reviews.translate(batch.map(i=>list[i]),goal,'ja');
+   const result=await reviews.translate(batch.map(i=>list[i]),goal,source);
    const texts=Array.isArray(result)?result:result?.texts;
    if(Array.isArray(texts)&&texts.some(Boolean)){
     batch.forEach((i,n)=>{out[i]=String(texts[n]||'');});
@@ -76,7 +103,7 @@ async function translateList(root,runtime,list,goal,options={}){
  }
  const left=todo.filter(i=>!out[i]);
  if(left.length){const free=options.translateFree||require('../core/translate.cjs').translateFree;let failed='';
-  for(const i of left){try{out[i]=String(await free(list[i],{source:'ja',target:goal,preferred:'microsoft',fetcher:options.fetch||fetch})||'');}catch(e){failed=String(e?.message||e);}}
+  for(const i of left){try{out[i]=String(await free(list[i],{source,target:goal,preferred:'microsoft',fetcher:options.fetch||fetch})||'');}catch(e){failed=String(e?.message||e);}}
   if(left.some(i=>out[i]))engine=engine?engine+'+microsoft':'microsoft';if(failed)reason=failed;}
  const by=new Set(left.filter(i=>out[i]));for(const i of todo)if(out[i])cache.set(key(list[i]),{t:out[i],e:by.has(i)?'microsoft':'app'});trSave(root);
  if(cachedEngines.has('microsoft')&&!engine.includes('microsoft'))engine=engine?engine+'+microsoft':'microsoft';
@@ -99,16 +126,25 @@ words=w.state==='ok'?cleanWords(w.data,db):null;
     out (the calls go on and fill the cache for the next visit). */
  if(bare.length){const glossing=translateList(root,options.runtime,bare.map(w=>w.term),'zh-CN',options).then(r=>{bare.forEach((w,i)=>{const t=String(r.texts[i]||'').trim();if(t&&t!==w.term){w.gloss=t.slice(0,30);w.glossFrom='mt';}});}).catch(()=>{});let timer;await Promise.race([glossing,new Promise(r=>{timer=setTimeout(r,options.glossBudget??GLOSS_BUDGET);})]);clearTimeout(timer);}
  for(const n of news?.items||[])if(n.fulltext)fulltext.add(n.link);
- for(const u of [...(news?.items||[]).map(x=>x.link),...(words?.words||[]).map(x=>x.url)])if(u&&u.startsWith('https:'))shown.add(u);
+ for(const n of news?.items||[])if(n.link.startsWith('https:'))shown.set(n.link,n.title);
+ for(const w of words?.words||[])if(w.url?.startsWith('https:')&&!shown.has(w.url))shown.set(w.url,'');
  return {state,error:state==='error'?n.error||w.error:undefined,news,words};
 }
-/* E415 thumbnails: cached in data/cache/daily-img for KEEP_DAYS, then fetched again from the relay */
-const IMG_MAX=900*1024,KEEP_DAYS=2,TYPES={'image/jpeg':1,'image/png':1,'image/webp':1,'image/gif':1,'image/avif':1};
+/* E415 thumbnails: cached in data/cache/daily-img for KEEP_DAYS, then fetched again from the relay.
+   2026-11-29 (the relay's free daily quota ran out; 72% of its requests were these thumbnails) kept 7 days instead of 2
+   (an id is the hash of the story link, so the picture does not change), and a 404 is remembered for a day as a
+   one-line "none" file instead of being asked again on every visit */
+/* 2026-11-29 the relay also names a copy on its public thumbnail host (imageUrl, img.megulit.com, no Worker call); it is
+   tried first and the Worker's /api/news/img/<id> stays the fallback */
+const PUBLIC_IMG=/^https:\/\/img\.megulit\.com\/[0-9a-f]{32}\.(jpg|png|webp|gif|avif)$/;
+const IMG_MAX=900*1024,KEEP_DAYS=7,MISS_HOURS=24,TYPES={'image/jpeg':1,'image/png':1,'image/webp':1,'image/gif':1,'image/avif':1};
 const imgDir=root=>root?path.join(root,'data','cache','daily-img'):'';
-async function thumbnail(root,base,ref,fetcher){
+async function thumbnail(root,base,ref,fetcher,publicUrl=''){
  const id=ref.slice(14),dir=imgDir(root),file=dir&&path.join(dir,id);
- if(file)try{const raw=fs.readFileSync(file);const cut=raw.indexOf(10);if(cut>0)return 'data:'+raw.subarray(0,cut).toString()+';base64,'+raw.subarray(cut+1).toString('base64');}catch{}
- try{const r=await fetcher(base+ref,{method:'GET',headers:{'user-agent':'MeguLit'},signal:AbortSignal.timeout(TIMEOUT)});const type=String(r.headers?.get?.('content-type')||'').split(';')[0].trim();
+ if(file)try{const raw=fs.readFileSync(file);const cut=raw.indexOf(10);if(cut>0&&raw.subarray(0,cut).toString()==='none'){if(Date.now()-fs.statSync(file).mtimeMs<MISS_HOURS*3600e3)return '';}else if(cut>0)return 'data:'+raw.subarray(0,cut).toString()+';base64,'+raw.subarray(cut+1).toString('base64');}catch{}
+ try{let r=null;if(publicUrl)try{r=await fetcher(publicUrl,{method:'GET',headers:{'user-agent':'MeguLit'},signal:AbortSignal.timeout(TIMEOUT)});if(!r.ok)r=null;}catch{r=null;}
+  if(!r)r=await fetcher(base+ref,{method:'GET',headers:{'user-agent':'MeguLit'},signal:AbortSignal.timeout(TIMEOUT)});const type=String(r.headers?.get?.('content-type')||'').split(';')[0].trim();
+  if(r.status===404&&file){try{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(file,'none'+String.fromCharCode(10));}catch{}return '';}
   if(!r.ok||!TYPES[type])return '';const bytes=Buffer.from(await r.arrayBuffer());if(!bytes.length||bytes.length>IMG_MAX)return '';
   if(file)try{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(file,Buffer.concat([Buffer.from(type+String.fromCharCode(10)),bytes]));}catch{}
   return 'data:'+type+';base64,'+bytes.toString('base64');}catch{return '';}
@@ -119,10 +155,10 @@ function pruneImages(root,now=Date.now()){const dir=imgDir(root);if(!dir)return;
    the downloads go on into the cache for the next visit */
 const THUMB_BUDGET=2500;
 async function thumbnails(root,base,items,fetcher){pruneImages(root);const want=items.map(n=>n.image);items.forEach(n=>{n.image='';});
- const jobs=items.map(async(n,i)=>{if(!want[i])return;const img=await thumbnail(root,base,want[i],fetcher).catch(()=>'');n.image=img;});
+ const jobs=items.map(async(n,i)=>{if(!want[i])return;const url=n.imageUrl;delete n.imageUrl;const img=await thumbnail(root,base,want[i],fetcher,url).catch(()=>'');n.image=img;});
  let timer;await Promise.race([Promise.all(jobs),new Promise(r=>{timer=setTimeout(r,THUMB_BUDGET);timer.unref?.();})]);clearTimeout(timer);}
 /* only links the page was just given (news articles and hot-word headlines) open in the browser */
-const shown=new Set();
+const shown=new Map();
 function canOpen(url){return shown.has(String(url||''));}
 
 /* ---- E415 reader: article text, translation, Anki ------------------------------------------------------------- */
@@ -152,9 +188,15 @@ async function tokens(text,learning){
   return list.map(t=>({s:String(t.surface||''),b:String(t.base_form&&t.base_form!=='*'?t.base_form:t.surface||''),r:require('../core/reading.cjs').settled(t)?String(t.reading||''):''})).filter(t=>t.s);
  }catch{return null;}
 }
+/* 分词 + 注音：日报文章和文库的日中对照阅读（services/novel/webnovel）共用。没装学习组件时 tokens 为 null，页面只显示原文 */
+async function paragraphTokens(runtime,texts){
+ let learning=null;try{const l=runtime?.learning?.();if(l?.installed?.())learning=l;}catch{}
+ const out=[];for(const text of texts)out.push({text,tokens:await tokens(text,learning)});return out;
+}
 async function article(root,link,options={}){
  if(!canOpen(link))throw Error('URL_NOT_ALLOWED');
- const dir=artDir(root),file=dir&&path.join(dir,hash(link)+'.json');
+ const headingText=shown.get(link);
+ const dir=artDir(root),file=dir&&path.join(dir,hash(link)+(isNatalie(new URL(link).hostname)?'-body':'')+'.json');
  let body=null;
  if(file)try{const st=fs.statSync(file);if(Date.now()-st.mtimeMs<KEEP_DAYS*864e5)body=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
  if(!body){
@@ -163,9 +205,8 @@ async function article(root,link,options={}){
   if(!body)return {state:'error',link};
   if(file)try{fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(file,JSON.stringify(body));for(const n of fs.readdirSync(dir)){const f=path.join(dir,n);if(Date.now()-fs.statSync(f).mtimeMs>KEEP_DAYS*864e5)fs.rmSync(f,{force:true});}}catch{}
  }
- let learning=null;try{const l=options.runtime?.learning?.();if(l?.installed?.())learning=l;}catch{}
- const paragraphs=[];for(const text of body.paragraphs)paragraphs.push({text,tokens:await tokens(text,learning)});
- return {state:'ok',link,title:body.title,via:body.via,paragraphs};
+ const [heading,...paragraphs]=await paragraphTokens(options.runtime,[headingText||body.title||'',...body.paragraphs]);
+ return {state:'ok',link,title:body.title,heading,via:body.via,paragraphs};
 }
 function splitParagraph(text,limit){
  const parts=[];
@@ -193,13 +234,20 @@ async function translate(root,runtime,texts,target,options={}){
 }
 /* one card per word per article, in the megulit_news deck (created on first use) */
 const NEWS_DECK='megulit_news';
-async function anki(root,runtime,{term,reading,meaning,sentence,link,title}={}){
+let newsAnki;
+async function anki(root,runtime,{term,reading,meaning,sentence,link,title,check}={}){
  term=str(term,40).trim();reading=str(reading,40).trim();if(!term)throw Error('INVALID_WORD');
  const store=require('./store.cjs');
  const config={...(runtime?.config?.()||store.readJSON(path.join(root,'data','config','v4-preferences.json'))),ankiDeck:NEWS_DECK};
  const word={surface:term,base:term,reading:reading||term,noReading:!reading,cardKey:'news:'+term+':'+str(link,500),meaning:str(meaning,2000),pos:'',pitch:[],sentence:str(sentence,1000)};
+ const client=newsAnki ||= new(require('../core/anki.cjs').Anki)();
+ const found=await client.findScopedNotes(word,config);
+ if(check===true)return {added:found.length>0};
+ if(found.length>1)throw Error('找到多个同步词条，请先在 Anki 中消除重复笔记');
+ const [existing]=found;
+ if(existing)return {id:existing,existing:true};
  const h=v=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const at=word.sentence.indexOf(term),html=at<0?h(word.sentence):h(word.sentence.slice(0,at))+'<b class="tm-hl">'+h(term)+'</b>'+h(word.sentence.slice(at+term.length));
- return await new(require('../core/anki.cjs').Anki)().sync(word,config,null,{sentenceHtml:html,gameTitle:str(title,200)});
+ return await client.sync(word,config,null,{sentenceHtml:html,gameTitle:str(title,200)});
 }
-module.exports={sensitive,view,canOpen,article,translate,translateList,dictFor,anki,NEWS_DECK,cleanNews,cleanWords,readingFor};
+module.exports={sensitive,view,canOpen,article,paragraphTokens,translate,translateList,dictFor,anki,NEWS_DECK,cleanNews,cleanWords,readingFor};

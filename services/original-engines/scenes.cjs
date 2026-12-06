@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
 const kit=require('./kit.cjs');/* E577 shared engine kit */
+const {dialogueEdges,dialogueQuotes}=require('../../core/translation-format.cjs');
 // E280 script engines read as a set of scene files (user, 2026-11-10: zero-latency bilingual for more engines).
 // Each engine lists the running game's scene files and turns one file into text lines plus anchors (the parts a
 // translation keeps unchanged: commands, file names, labels). A patch file with the same name lines up with the running
@@ -35,9 +36,25 @@ const walk=(dir,depth,test,out=[])=>kit.walk(dir,depth,test,out);
 
 // ---- KiriKiri -------------------------------------------------------------------------------------------------
 // Text lines are what is left of a line after its tags; command lines (@...), labels (*...) and tag-only lines are
-// anchors when they hold no text a translation would change.
+// anchors when they hold no text a translation would change. A speaker label line (【名前】) is no line: it names the speaker
+// (who) of the text line after it, and of the lines that go on the same message ([r] at the end, or a 「 not closed yet).
+/* KAG colour (after engine/src/kirikiri/ks.rs): [font color=0xRRGGBB] (or @font) holds until [resetfont] or the window is cleared
+   ([cm] [er] [ct]). A line has a colour only when all of its text is in that one colour; a word coloured inside a line ([font color=…]重要
+   [resetfont]な話) gives the line none, and so does a colour this reader cannot read (color=default, a TJS expression: OFF). Tags between
+   [macro] and [endmacro] define a macro, they colour nothing (ks.rs in_macro); what a macro sets when it is called is not read here.
+   `pen` ({ink, macro}) goes on from line to line. */
+const OFF='?';
+const kagColor=v=>{let h=String(v||'').trim().replace(/^["']|["']$/g,'').replace(/^(?:0x|#)/i,'');if(h.length===8)h=h.slice(2);return /^[0-9a-f]{6}$/i.test(h)?'#'+h.toLowerCase():null;};
+function ksInk(t,pen){let line,mixed=false,last=0;const seen=s=>{if(pen.macro||!s.replace(/[\s　]/g,''))return;if(line===undefined)line=pen.ink;else if(line!==pen.ink)mixed=true;};
+ for(const m of t.matchAll(/\[\[|\[([^\]]*)\]/g)){seen(t.slice(last,m.index));last=m.index+m[0].length;if(m[0]==='[['){seen('[');continue;}
+  const body=m[1],name=(/^\s*([^\s\]=]+)/.exec(body)||[])[1]||'',n=name.toLowerCase();
+  if(n==='macro'){pen.macro=true;continue;}if(n==='endmacro'){pen.macro=false;continue;}if(pen.macro)continue;
+  if(/^[぀-ヿ一-鿿々ー]/.test(name)){seen(name);continue;}/* a macro named in Japanese prints its name */
+  if(n==='font'){const c=/\bcolor\s*=\s*("[^"]*"|'[^']*'|[^\s\]]+)/i.exec(body);if(c)pen.ink=kagColor(c[1])||OFF;}
+  else if(n==='resetfont'||n==='cm'||n==='er'||n==='ct')pen.ink=null;}
+ seen(t.slice(last));return mixed||!line||line===OFF?null:line;}
 function parseKs(buf){
- const lines=[],anchors=[],ruby=[],voices=[],vt=voiceRef.tracker(),choices=[],cs=choiceScan();let script=false,cont=false;
+ const lines=[],anchors=[],ruby=[],voices=[],who=[],colors=[],vt=voiceRef.tracker(),choices=[],cs=choiceScan();let script=false,cont=false,speaker='',open=0;const pen={ink:null,macro:false};
  // a choice set ends at [s] or a page clear; it sits after the lines read so far (the option lines themselves stay in lines)
  const flush=()=>{const o=cs.take();if(o)choices.push({after:lines.length-1,options:o});};
  for(const raw of decode(buf).split(/\r?\n/)){if(cs.stop)flush();const t=raw.trim();if(!t||t[0]===';')continue;
@@ -46,15 +63,20 @@ function parseKs(buf){
   // TJS between [iscript] and [endscript] is code, not text (女王蜂の王房 staff roll)
   if(/^[@[]iscript\b/i.test(t)){script=true;continue;}if(script){if(/^[@[]endscript\b/i.test(t))script=false;continue;}
   if(t[0]!=='*')cs.feed(t[0]==='@'?'['+t.slice(1)+']':t);
-  if(t[0]==='@'||t[0]==='*'){vt.see(t);if(ascii(t))anchors.push(t);continue;}
+  if(t[0]==='@'||t[0]==='*'){vt.see(t);if(t[0]==='@')ksInk('['+t.slice(1)+']',pen);if(ascii(t))anchors.push(t);continue;}
   // A tag whose name is Japanese is a macro that prints that word (女王蜂の王房: [輝夜] [めのう] for character names,
   // [輝夜ruby] with its reading, [漢字'よみ] for ruby); keep the word, drop the reading.
   const text=t.replace(/\[\[|\[([぀-ヿ一-鿿々ー]+)(?:ruby|'[^\]]*)?\]/g,(m,jp)=>m==='[['?'\x01':jp).replace(/\[[^\]]*\]/g,'').replace(/\x01/g,'[').trim();
-  if(!text){vt.see(t);if(ascii(t))anchors.push(t);continue;}vt.see(t);/* E450 a speaker label line (【名前】) passes its voice on to the speech after it */if(!/^【[^】]*】$/.test(text))voices[lines.length]=vt.take();
+  const inked=ksInk(t,pen);
+  if(!text){vt.see(t);if(ascii(t))anchors.push(t);continue;}vt.see(t);
+  /* E450 a speaker label line (【名前】) passes its voice on to the speech after it; it is the speaker, not a line */
+  const label=/^【([^】]*)】$/.exec(text);if(label){speaker=kit.cleanSpeaker(label[1]);open=0;continue;}voices[lines.length]=vt.take();
+  who[lines.length]=speaker;if(speaker){open+=(text.match(/「/g)||[]).length-(text.match(/」/g)||[]).length;if(/\[p\]/i.test(t)||!(/\[r\]\s*$/i.test(t)||open>0))speaker='',open=0;}/* [p] always ends the message, a 「 never closed too */
   const pairs=[];for(const m of t.matchAll(/\[\[|\[([぀-ヿ一-鿿々ー]+)'([^\]]+)\]/g))if(m[1])pairs.push([m[1],m[2]]);if(pairs.length)ruby[lines.length]=pairs;
-  lines.push(text);}
+  colors[lines.length]=inked;lines.push(text);}
  // the game's own readings ([漢字'よみ]), only when the script has any
- flush();const out=ruby.length?{lines,anchors,ruby:lines.map((_,i)=>ruby[i]||null)}:{lines,anchors};const v=voiceRef.keep(lines.map((_,i)=>voices[i]||null));if(v)out.voices=v;if(choices.length)out.choices=choices;return out;
+ flush();const out=ruby.length?{lines,anchors,ruby:lines.map((_,i)=>ruby[i]||null)}:{lines,anchors};const v=voiceRef.keep(lines.map((_,i)=>voices[i]||null));if(v)out.voices=v;
+ if(who.some(Boolean))out.who=lines.map((_,i)=>who[i]||'');if(colors.some(Boolean))out.colors=lines.map((_,i)=>colors[i]||null);if(choices.length)out.choices=choices;return out;
 }
 function xp3Scenes(file,test){let t;try{t=xp3.list(file);}catch{return [];}if(!t)return [];
  // An entry flagged "protected" can still be stored as plain text (女王蜂の王房): try the first one and keep the
@@ -105,6 +127,7 @@ const kirikiri={
   for(const file of walk(dir,2,KS))out.set(path.basename(file).toLowerCase(),{name:path.basename(file),read:()=>fs.readFileSync(file)});
   return [...out.values()].sort((a,b)=>a.name.localeCompare(b.name));},
  archives:dir=>ksArchives(dir).flatMap(a=>xp3Scenes(a,KS)),
+ archiveEntries:file=>xp3Scenes(file,KS),archiveName:name=>/\.xp3$/i.test(name),
  sources:dir=>[...ksArchives(dir),...walk(dir,2,KS)],
  parse:parseKs,test:KS,
  /* S9 a Chinese patch.xp3 over the Japanese data.xp3: the Japanese scene under each patched one (layerOriginal) */
@@ -123,9 +146,9 @@ const KANA_LINE=/[ぁ-ゖァ-ヺ]/,HAN_LINE=/[一-鿿]/;
 function sceneLanguage(lines){let ja=0,zh=0;for(const t of lines||[]){if(KANA_LINE.test(t))ja++;else if(HAN_LINE.test(t))zh++;}return zh>=5&&zh>ja*3?'zh':ja>0&&ja>=zh?'ja':'';}
 function layerOriginal(running,layers,parse){let swapped=0,at=0;const align=require('./bgi.cjs').alignLines,added=[],rewritten=[];
  const out=running.flatMap(s=>{const r=scene(s);at+=r.length;return r;});
- function scene(s){let own;try{own=parse(s.read());}catch{return [];}const lines=own.lines||[];if(sceneLanguage(lines)!=='zh')return lines;
+ function scene(s){let own;try{own=parse(s.read(),s.name);}catch{return [];}const lines=own.lines||[];if(sceneLanguage(lines)!=='zh')return lines;
   const under=(layers.get(s.name.toLowerCase())||[]).slice(0,-1).reverse();
-  for(const u of under){let ja;try{ja=parse(u.read());}catch{continue;}if(sceneLanguage(ja.lines)!=='ja')continue;swapped++;const r=align([{name:s.name,lines}],[{name:s.name,lines:ja.lines}]);for(const i of r.added||[])added.push(at+i);for(const i of r.rewritten||[])rewritten.push(at+i);return r;}
+  for(const u of under){let ja;try{ja=parse(u.read(),u.name);}catch{continue;}if(sceneLanguage(ja.lines)!=='ja')continue;swapped++;const r=align([{name:s.name,lines}],[{name:s.name,lines:ja.lines}]);for(const i of r.added||[])added.push(at+i);for(const i of r.rewritten||[])rewritten.push(at+i);return r;}
   return lines.map(()=>'');}
  if(swapped)Object.defineProperties(out,{added:{value:added},rewritten:{value:rewritten}});return swapped?out:null;}
 const addLayer=(layers,s)=>{const k=s.name.toLowerCase();if(!layers.has(k))layers.set(k,[]);layers.get(k).push(s);};
@@ -143,8 +166,11 @@ function pfsList(file){
 function pfsRead(file,entry,key){const b=kit.readAt(file,entry.offset,entry.size);return key?kit.xor(b,key):b;}
 const AST=n=>/\.ast$/i.test(n);
 /* S5 Artemis keeps its scenario as Lua .ast, compiled .asb, or the plain-text form scenario/*.txt (恋生恋逝恋相随's pf8: 20 scenario\sNN.txt, no .ast) */
-const ARTEMIS_SCRIPT=(n,f)=>/\.(ast|asb)$/i.test(n)||/\.txt$/i.test(n)&&/(^|[\\/])scenario[\\/]/i.test(String(f||n));
-function pfsScenes(file){let t;try{t=pfsList(file);}catch{return [];}if(!t)return [];return t.files.filter(e=>ARTEMIS_SCRIPT(e.name)).map(e=>({name:path.basename(e.name.replace(/\\/g,'/')),read:()=>pfsRead(file,e,t.key)}));}
+const ARTEMIS_SCRIPT=(n,f)=>/\.(ast|asb)$/i.test(n)||/\.(txt|iet)$/i.test(n)&&/(^|[\\/])scenario[\\/]/i.test(String(f||n));
+function artemisScene(name,read){
+ return /\.iet$/i.test(name)?{name,read,parse:()=>parseIet(decode(read()))}:{name,read};
+}
+function pfsScenes(file){let t;try{t=pfsList(file);}catch{return [];}if(!t)return [];return t.files.filter(e=>ARTEMIS_SCRIPT(e.name)).map(e=>artemisScene(path.basename(e.name.replace(/\\/g,'/')),()=>pfsRead(file,e,t.key)));}
 /* Artemis compiled .asb and plain-text .txt scenarios, after VNTranslationTools ArtemisAsbScript.cs / ArtemisTxtScript.cs (MIT, arcusmaximus).
    asb: "ASB\0\0", u32 count, items: u32 type (0 command: str name, u32 line, u32 n, n×(str key, str value); 1 label: str), str = u32 len + utf8 + NUL.
    Text = runs of print/ruby commands joined (ruby base kept), plus name / sel_text / RegisterTextToHistory attributes. */
@@ -162,7 +188,37 @@ function parseArtemisTxt(text){const lines=[],anchors=[];let msg=[];const flush=
   if(cmd){const sel=cmd[1]==='sel_text'&&/\btext\s*=\s*("(?:\\"|[^"])*"|'(?:\\'|[^'])*'|[^\]"' ]*)/.exec(cmd[2]);if(sel){flush();lines.push(sel[1].replace(/^["']|["']$/g,''));}continue;}
   if(l.trim()){msg.push(l.trim().replace(/\[[^\]]*\]/g,''));continue;}flush();}
  flush();return {lines:lines.filter(t=>t.trim()),anchors};}
-function parseArtemis(buf){if(buf.length>=9&&buf.toString('latin1',0,5)==='ASB\0\0')return parseAsb(buf);const text=decode(buf);
+function parseIet(text){
+ const lines=[],anchors=[],roles=[],who=[],glossary={};
+ let speaker='',page=[],words=[];
+ function flush(){
+  if(!page.length)return;const text=page.join('\n'),shown=words.filter(w=>text.includes(w));
+  if(shown.length){glossary[lines.length]=shown;words=words.filter(w=>!shown.includes(w));}
+  lines.push(text);roles.push('b');who.push(speaker);page=[];
+ }
+ for(const raw of text.split(/\r?\n/)){
+  const line=raw.trimStart();
+  if(line.startsWith('*')){flush();speaker='';anchors.push(line.slice(1).trim());continue;}
+  const cmd=/^\[(\w+)\b/.exec(line)?.[1];
+  // A glossary word ([dictionary_on_pf txt="教国"]) is drawn as a separate piece of the row of the next page that shows it.
+  if(/^dictionary_on/.test(cmd||'')){const word=/\btxt="([^"]+)"/.exec(line)?.[1];if(word)words.push(word);continue;}
+  if(cmd==='batch'||cmd==='batch_pf'){flush();speaker='';continue;}
+  if(cmd==='speaker_change'||cmd==='speaker_change_pf'){
+   flush();speaker=/\bname="([^"]*)"/.exec(line)?.[1]||'';continue;
+  }
+  const choice=cmd==='menutxt_set'||cmd==='menutxt_set_flag';
+  if(!choice&&cmd!=='maintxt_print'&&cmd!=='maintxt_print2')continue;
+  const value=/(?:^|\s)text="((?:\\.|[^"\\])*)"/.exec(line)?.[1];
+  if(!value)continue;
+  const body=value.replace(/\\(["\\])/g,'$1');
+  if(choice){flush();lines.push(body);roles.push('c');who.push('');}
+  else page.push(body);
+ }
+ flush();
+ return {lines,anchors,roles:roles.join(''),who,...(Object.keys(glossary).length?{glossary}:{})};
+}
+function parseArtemis(buf,name=''){if(buf.length>=9&&buf.toString('latin1',0,5)==='ASB\0\0')return parseAsb(buf);const text=decode(buf);
+ if(/\.iet$/i.test(name)||(!name&&/^[ \t]*\[(?:maintxt_print2?|menutxt_set(?:_flag)?)\s/m.test(text)))return parseIet(text);
  if(/=\s*\{/.test(text)||/^\s*astver\b/m.test(text))return parseAst(buf);return parseArtemisTxt(text);}
 // Quoted strings in file order: the ones with any non-ASCII character are text, the rest are anchors.
 /* E352 multilingual Artemis (Steam The Shell: every message is text = { ja = {...}, en = {...}, tw = {...}, cn = {...} }):
@@ -170,17 +226,33 @@ function parseArtemis(buf){if(buf.length>=9&&buf.toString('latin1',0,5)==='ASB\0
    {"ruby", text="よみ"} before a base string is the game's own reading. Pages of one message are joined by a newline. */
 function luaBlock(text,open){let depth=0,q=false;for(let i=open;i<text.length;i++){const c=text[i];if(q){if(c==='\\'){i++;continue;}if(c==='"')q=false;continue;}if(c==='"'){q=true;continue;}if(c==='{')depth++;else if(c==='}'&&--depth===0)return i;}return -1;}
 function luaLang(block){/* {{ "text", {"ruby", text="よみ"}, "base", {"/ruby"}, ... }, {...next page} } */
- const pages=[],ruby=[];let depth=0,page='',pending=null,i=0;
+ /* {"font", color="…"} … {"/font"}: the message has a colour only when all of its text is in that one colour (as KAG's ksInk) */
+ const pages=[],ruby=[];let depth=0,page='',pending=null,i=0,name='',ink=null,line,mixed=false;
+ const seen=s=>{if(!s.replace(/[\s　]/g,''))return;if(line===undefined)line=ink;else if(line!==ink)mixed=true;};
  while(i<block.length){const c=block[i];
   if(c==='"'){let j=i+1,s='';while(j<block.length&&block[j]!=='"'){if(block[j]==='\\'){s+=block[j+1];j+=2;continue;}s+=block[j++];}
-   if(depth===2){page+=s;if(pending){ruby.push([s,pending]);pending=null;}}i=j+1;continue;}
-  /* name = {"name", name="…"}: the speaker tag some patch builds put in each language table, not a page */
-  if(c==='{'&&depth===1&&/\bname\s*=\s*$/.test(block.slice(Math.max(0,i-16),i))){const end=luaBlock(block,i);if(end<0)break;i=end+1;continue;}
-  if(c==='{'){if(depth===2){const end=luaBlock(block,i);if(end<0)break;const tag=block.slice(i,end+1),r=/^\{\s*"ruby"\s*,\s*text\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(tag);if(r)pending=r[1];i=end+1;continue;}depth++;if(depth===2)page='';}
+   if(depth===2){page+=s;seen(s);if(pending){ruby.push([s,pending]);pending=null;}}i=j+1;continue;}
+  /* name = {"name", name="…"} (or {"…"}): the speaker of the message in this language, not a page */
+  if(c==='{'&&depth===1&&/\bname\s*=\s*$/.test(block.slice(Math.max(0,i-16),i))){const end=luaBlock(block,i);if(end<0)break;name=artemisName(block.slice(i,end+1));i=end+1;continue;}
+  if(c==='{'){if(depth===2){const end=luaBlock(block,i);if(end<0)break;const tag=block.slice(i,end+1),r=/^\{\s*"ruby"\s*,\s*text\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(tag);if(r)pending=r[1];
+    if(/^\{\s*"font"/.test(tag)){const k=/\bcolor\s*=\s*"([^"]*)"/.exec(tag);if(k)ink=kagColor(k[1])||OFF;}else if(/^\{\s*"\/font"/.test(tag))ink=null;i=end+1;continue;}depth++;if(depth===2)page='';}
   else if(c==='}'){if(depth===2&&page)pages.push(page);depth--;}
   i++;}
- return {text:pages.join('\n'),ruby};}
+ return {text:pages.join('\n'),ruby,name,color:mixed||!line||line===OFF?null:line};}
+const luaStr=s=>s.replace(/\\(.)/g,'$1');
+function artemisName(tag){const a=/\bname\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(tag);if(a)return kit.cleanSpeaker(luaStr(a[1]));
+ /* else the first positional string ({"葵"}), never a named one ({"name", color="#f00"}) */
+ for(const m of tag.matchAll(/[{,]\s*"((?:[^"\\]|\\.)*)"/g))if(m[1]!=='name')return kit.cleanSpeaker(luaStr(m[1]));return '';}
+/* vo = {{"vo", file="…", ch="…"}, …}: the voice of the message, beside its language tables (the first one when there are several) */
+function artemisVoice(block){const k=/\bvo\s*=\s*\{/.exec(block);if(!k)return null;const o=k.index+k[0].length-1,e=luaBlock(block,o);if(e<0)return null;
+ const t=block.slice(o,e+1),file=/\bfile\s*=\s*"([^"]*)"/.exec(t),ch=/\bch\s*=\s*"([^"]*)"/.exec(t);return file?voiceRef.clean(ch&&ch[1]?ch[1]+'/'+file[1]:file[1]):null;}
+/* who, voices and colours of the messages, each kept only when some message has one */
+function speakers(rows,nameOf,colorOf=()=>null){const out={},who=rows.map(r=>nameOf(r)||''),v=voiceRef.keep(rows.map(r=>r.vo||null)),colors=rows.map(r=>colorOf(r)||null);if(who.some(Boolean))out.who=who;if(v)out.voices=v;if(colors.some(Boolean))out.colors=colors;return out;}
 const AST_PLACEHOLDER=/^\s*(?:\*[^*\r\n]+\*\s*)+$/;
+function artemisPlaceholderOnly(lines){
+ const nonempty=lines.filter(Boolean);
+ return nonempty.length>0&&nonempty.every(t=>AST_PLACEHOLDER.test(t));
+}
 function parseAstMulti(text){const rows=[],anchors=[],re=/\btext\s*=\s*\{/g;let m,last=0,matched=false;
  while((m=re.exec(text))){const open=text.indexOf('{',m.index),end=luaBlock(text,open);if(end<0)break;
   for(const a of text.slice(last,m.index).matchAll(/"((?:[^"\\]|\\.)*)"/g))if(ascii(a[1]))anchors.push(a[1]);
@@ -191,15 +263,15 @@ function parseAstMulti(text){const rows=[],anchors=[],re=/\btext\s*=\s*\{/g;let 
    while(i<whole.length){item.lastIndex=i;const it=item.exec(whole);if(!it)break;const o=it.index+it[0].length-1,e=luaBlock(whole,o);if(e<0)break;messages.push(whole.slice(o,e+1));i=e+1;}}
   else messages.push(whole);
   for(const block of messages){const langs={};for(const k of block.matchAll(/\b(ja|cn|tw|en)\s*=\s*\{/g)){const o=k.index+k[0].length-1,e=luaBlock(block,o);if(e>0&&!(k[1] in langs))langs[k[1]]=luaLang(block.slice(o,e+1));}
-   if(langs.ja){matched=true;rows.push(langs);}}
+   if(langs.ja){matched=true;rows.push({...langs,vo:artemisVoice(block)});}}
   last=end+1;re.lastIndex=end+1;}
  if(!matched)return null;
- const jaNonEmpty=rows.map(r=>r.ja.text).filter(Boolean);
  /* Releases without Japanese (Steam HENPRI) keep "*テキスト*" placeholders in every ja slot: fall back to the release's real language so placeholders are not counted as Japanese. */
- if(jaNonEmpty.length&&jaNonEmpty.every(t=>AST_PLACEHOLDER.test(t))){
+ if(artemisPlaceholderOnly(rows.map(r=>r.ja.text))){
   const pick=rows.some(r=>r.en?.text)?'en':rows.some(r=>r.cn?.text)?'cn':rows.some(r=>r.tw?.text)?'tw':'';
-  return {lines:pick?rows.map(r=>pick==='cn'?(r.cn||r.tw)?.text||'':r[pick]?.text||''):[],anchors,zh:[],ruby:[]};}
- return {lines:rows.map(r=>r.ja.text),anchors,zh:rows.map(r=>(r.cn||r.tw)?.text||''),ruby:rows.map(r=>r.ja.ruby.length?r.ja.ruby:null)};}
+  const lang=r=>pick==='cn'?(r.cn||r.tw):r[pick];
+  return {lines:pick?rows.map(r=>lang(r)?.text||''):[],anchors,zh:[],ruby:[],...(pick?speakers(rows,r=>lang(r)?.name||r.ja.name,r=>lang(r)?.color):{})};}
+ return {lines:rows.map(r=>r.ja.text),anchors,zh:rows.map(r=>(r.cn||r.tw)?.text||''),ruby:rows.map(r=>r.ja.ruby.length?r.ja.ruby:null),...speakers(rows,r=>r.ja.name,r=>r.ja.color)};}
 function parseAst(buf){const lines=[],anchors=[],text=decode(buf),re=/"((?:[^"\\]|\\.)*)"/g;let m;
  if(/\bja\s*=\s*\{/.test(text)&&/\btext\s*=\s*\{/.test(text)){const multi=parseAstMulti(text);if(multi)return multi;}
  while((m=re.exec(text))){const s=m[1].replace(/\\(.)/g,'$1');if(ascii(s))anchors.push(s);else lines.push(s);}
@@ -207,13 +279,35 @@ function parseAst(buf){const lines=[],anchors=[],text=decode(buf),re=/"((?:[^"\\
 const isPfs=f=>/\.pfs(?:\.\d+)?$/i.test(f);
 const artemisLoose=(dir,pfs)=>{/* loose scenario/*.txt only next to Artemis evidence (a .pfs or an .iet entry script): other engines keep scenario/*.txt too */
  const txtOk=pfs.length>0||walk(dir,3,n=>/\.iet$/i.test(n)).length>0;
- return walk(dir,3,(n,f)=>AST(n)||/\.asb$/i.test(n)||txtOk&&ARTEMIS_SCRIPT(n,f));};
+ const ietGame=pfs.length>0||fs.existsSync(path.join(dir,'main.iet'));
+ return walk(dir,3,(n,f)=>AST(n)||/\.asb$/i.test(n)||(/\.iet$/i.test(n)?ietGame:txtOk)&&ARTEMIS_SCRIPT(n,f));};
 const artemis={
+ choicePanels(runtime,original,roles){
+  // The menu suffix gives all button captions. The prologue omits the suffix but redraws each button twice.
+  const captions=new Map(),redraws=new Map();
+  function add(table,key,group){const list=table.get(key)||[];list.push(group);table.set(key,list);}
+  for(let i=roles.indexOf('c');i>=0;){
+   let end=i+1;while(roles[end]==='c')end++;
+   const display=runtime.slice(i,end),options=original.slice(i,end);
+   if(display.length>=2&&options.every(Boolean)){
+    const group={i,panel:{display,options}};
+    add(captions,display.join('　'),group);
+    add(redraws,display.join('')+display.map(text=>text+text).join(''),group);
+   }
+   i=roles.indexOf('c',end);
+  }
+  return (packet,position)=>{
+   const menu=/『[^『』]+』([^『』]+)$/u.exec(packet);
+   const groups=menu?captions.get(menu[1].trim()):redraws.get(packet);
+   return groups?.reduce((a,b)=>Math.abs(a.i-position)<=Math.abs(b.i-position)?a:b).panel||null;
+  };
+ },
  id:'artemis',hint:'*.ast（或 .pfs）',
  scenes(dir){const out=new Map(),pfs=fs.readdirSync(dir).filter(isPfs).sort();for(const a of pfs)for(const s of pfsScenes(path.join(dir,a)))out.set(s.name.toLowerCase(),s);
-  for(const file of artemisLoose(dir,pfs))out.set(path.basename(file).toLowerCase(),{name:path.basename(file),read:()=>fs.readFileSync(file)});
+  for(const file of artemisLoose(dir,pfs))out.set(path.basename(file).toLowerCase(),artemisScene(path.basename(file),()=>fs.readFileSync(file)));
   return [...out.values()].sort((a,b)=>a.name.localeCompare(b.name));},
  archives:dir=>fs.readdirSync(dir).filter(isPfs).flatMap(a=>pfsScenes(path.join(dir,a))),
+ archiveEntries:pfsScenes,archiveName:isPfs,
  sources(dir){const pfs=fs.readdirSync(dir).filter(isPfs);return [...pfs.map(f=>path.join(dir,f)),...artemisLoose(dir,pfs)];},
  parse:parseArtemis,test:AST,
  // E352: a multilingual release carries its own Chinese; other games fall back to the usual patch overlay.
@@ -415,7 +509,7 @@ function serialTranslations(scene,table,layout){
  });
 }
 const siglus={
- id:'siglus',hint:'dat\*.dbs',
+ id:'siglus',hint:'dat/*.dbs',
  scenes(dir){const d=siglusDat(dir);if(!d)return [];return fs.readdirSync(d).filter(DBS).sort().map(f=>({name:f,read:()=>fs.readFileSync(path.join(d,f))}));},
  archives:()=>[],sources:dir=>{const d=siglusDat(dir);if(!d)return [];const pck=dbsSceneFile(dir);return [...fs.readdirSync(d).filter(DBS).map(f=>path.join(d,f)),...(pck?[pck]:[])];},
  annotate(dir,list){
@@ -474,12 +568,18 @@ const siglus={
   return out;},
  patchLines(base,found){
   const dirs=[...new Set(found.dirs.flatMap(d=>[d,path.join(d,'dat'),path.join(d,'.megulit-japanese','dat')]))];let any=false;
+  const tables=dirs.flatMap(dir=>{
+   try{return [new Map(fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&/\.dbs(?:\.bak)?$/i.test(e.name)).map(e=>[e.name.toLowerCase(),path.join(dir,e.name)]))];}
+   catch{return [];}
+  });
   const list=base.map(item=>{
    const scene=interfaceDbsName(item.name)?{...item,scope:'interface'}:item,stem=scene.name.replace(/\.dbs$/i,'');
    let keyedLines;
    const patchFiles=[];
-   for(const d of dirs)for(const name of [scene.name,...CHINESE_DBS_TWINS.map(suffix=>stem+'_'+suffix+'.dbs')]){
-    const patchFile=path.join(d,name);let table;try{table=dbsTable(fs.readFileSync(patchFile));}catch{continue;}
+   const names=[scene.name,...CHINESE_DBS_TWINS.map(suffix=>stem+'_'+suffix+'.dbs')];
+   for(const files of tables)for(const name of names)for(const filename of [name,name+'.bak']){
+    const patchFile=files.get(filename.toLowerCase());if(!patchFile)continue;
+    let table;try{table=dbsTable(fs.readFileSync(patchFile));}catch{continue;}
     const verified=serialTranslations(scene,table,scene.layout);
     if(verified){
      // A partially restored table and its backup can contain different surviving slots.
@@ -530,8 +630,9 @@ const siglus={
 const os=require('node:os');
 const MEDIA_XP3=/^(?:bg|fg|ev|sd)?image|^(?:bgm|voice|sound|se|movie|video|thum|emote|font|sysse)/i;
 const cxArchives=dir=>{try{return fs.readdirSync(dir).filter(f=>/\.xp3$/i.test(f)&&!MEDIA_XP3.test(f)).map(f=>path.join(dir,f));}catch{return [];}};
-const cxCache=(file,version=8)=>{const st=fs.statSync(file);return path.join(os.tmpdir(),'megulit-cx',crypto.createHash('sha256').update(path.resolve(file).toLowerCase()+'|'+st.size+'|'+st.mtimeMs+'|'+version).digest('hex').slice(0,24)+'.json');};
-const cxRetryCache=file=>cxCache(file,'8-hx-2025');
+/* 9: cx-worker keeps each line's speaker (who); an older cache is read until the new one is built */
+const cxCache=(file,version=9)=>{const st=fs.statSync(file);return path.join(os.tmpdir(),'megulit-cx',crypto.createHash('sha256').update(path.resolve(file).toLowerCase()+'|'+st.size+'|'+st.mtimeMs+'|'+version).digest('hex').slice(0,24)+'.json');};
+const cxRetryCache=file=>cxCache(file,'9-hx-2025');
 const cxBuilds=new Map(),cxMemo=new Map(),cxQueue=[],cxStarted=new Map();let cxRunning=false;
 const finishedCxWorkers=new WeakSet();
 let cxProbe=null;
@@ -565,7 +666,8 @@ function cxDocs(file){
   }
  }catch{return null;}
  // Keep the earlier scenes available while rebuilding caches that omitted Riddle PSB files.
- let legacy=null;for(const v of [7,6])try{legacy=cxCachedDocs(cxCache(file,v));if(legacy)break;}catch{}
+ /* the first earlier cache with scenes (an HxCrypt game's scenes may be in its retry cache, its plain cache empty), else an empty one */
+ let legacy=null;for(const v of ['8-hx-2025',8,7,6])try{const d=cxCachedDocs(cxCache(file,v));if(d?.length){legacy=d;break;}if(d&&!legacy)legacy=d;}catch{}
  if(cxProbe)return legacy;
  if(!cxBuilds.has(out)){
   // Only archives that look like cx KiriKiri (encrypted entries) are worth a worker; one worker at a time.
@@ -618,9 +720,16 @@ function cxNext(){
 /* A translation slot that marks speech with ASCII quotes ("救救我——" for 「誰か助けて――」; ATRI: 6766 of 11205 Chinese
    lines) takes the Japanese line's own brackets instead; "" inside is one quote. A slot already holding the bracket
    ("（虽然…）") only loses the quotes. */
-const PAIRS={'「':'」','『':'』','（':'）','(':')'};
-function unquoteSlot(t,ja){if(t.length<2||!/^"[\s\S]*"$/.test(t)||/^"/.test(ja))return t;const inner=t.slice(1,-1).replace(/""/g,'"'),open=ja.charAt(0),close=PAIRS[open];
- if(!close||!ja.trimEnd().endsWith(close)||inner.startsWith(open))return inner;return open+inner+close;}
+function unquoteSlot(t,ja){
+ if(t.length<2||!/^"[\s\S]*"$/.test(t)||/^"/.test(ja))return t;
+ const inner=t.slice(1,-1).replace(/""/g,'"'),open=ja.charAt(0);
+ const paren=open==='（'?'）':open==='('?')':'';
+ if(paren&&ja.trimEnd().endsWith(paren))return inner.startsWith(open)?inner:open+inner+paren;
+ const authored=dialogueEdges(inner.trim());
+ if(authored.open||authored.close)return inner;
+ // The remaining ASCII delimiters belong to this file format. Doubled quotes inside the slot are literal.
+ return dialogueQuotes(t,ja).replace(/^"|"$/g,'').replace(/""/g,'"');
+}
 /* the Japanese slot of most lines has no kana but Han: a Chinese translation's own scene files */
 function chineseDocs(docs){let han=0,kana=0;for(const d of docs)for(const sc of d.scenes||[])for(const r of sc.rows.slice(0,40)){const t=r[0]||'';if(/[ぁ-ゖァ-ヺ]/.test(t))kana++;else if(/[一-鿿]/.test(t))han++;}return han>=20&&han>kana*3;}
 /* E610 a folder whose only readable cx scene files are a Chinese translation patch (the Japanese original stays encrypted): {lines} of the patch, or null. The probe reports it as a Chinese build instead of decrypt-failed. */
@@ -637,14 +746,14 @@ const kirikiriCx={
  // Keep the previous source fingerprint until the replacement cache is published.
  sources:dir=>cxArchives(dir).flatMap(f=>{let c='';try{c=cxReadCache(f,cxCache(f));if(!fs.existsSync(c))c=cxCache(f,6);}catch{}return c?[f,c]:[f];}),
  // ruby: the game's own readings for each Japanese line ([base, reading] pairs), used before any dictionary reading.
- parse(buf){const doc=JSON.parse(buf.toString('utf8')),lines=[],zh=[],ruby=[],voices=[];
+ parse(buf){const doc=JSON.parse(buf.toString('utf8')),lines=[],zh=[],ruby=[],voices=[],who=[];
   /* the Chinese slot is found by its text (ATRI: ja/en/zh-Hans/zh-Hant; PureStation: ja/zh-Hans/zh-Hant; 9-nine-: ja/en/zh-Hant) */
   const slot=chineseSlot(doc.scenes.flatMap(s=>s.rows)),order=slot>0?[slot]:[2,3];
   const choices=[];
-  for(const scene of doc.scenes){scene.rows.forEach((row,k)=>{lines.push(row[0]||'');zh.push(unquoteSlot(order.map(i=>row[i]).find(Boolean)||'',row[0]||''));ruby.push(scene.ruby?.[k]?.length?scene.ruby[k]:null);voices.push(scene.voices?.[k]||null);});
+  for(const scene of doc.scenes){scene.rows.forEach((row,k)=>{lines.push(row[0]||'');zh.push(unquoteSlot(order.map(i=>row[i]).find(Boolean)||'',row[0]||''));ruby.push(scene.ruby?.[k]?.length?scene.ruby[k]:null);voices.push(scene.voices?.[k]||null);who.push(kit.cleanSpeaker(scene.who?.[k]));});
    // the scene's menu (selects, cached by cx-worker) comes after its last line
    const options=(scene.selects||[]).map(o=>typeof o==='string'?o:o?.text).filter(t=>typeof t==='string'&&t);if(options.length)choices.push({after:lines.length-1,options});}
-  const v=voiceRef.keep(voices),out={lines,anchors:[],zh,ruby};if(v)out.voices=v;if(choices.length)out.choices=choices;return out;},
+  const v=voiceRef.keep(voices),out={lines,anchors:[],zh,ruby};if(v)out.voices=v;if(who.some(Boolean))out.who=who;if(choices.length)out.choices=choices;return out;},
  test:()=>false,
  // The release's own Simplified (else Traditional) Chinese slot is the translation of each Japanese line.
  patchLines(base,found){let any=false;const list=base.map(scene=>{const zh=scene.zh||[];if(!zh.some(Boolean))return scene;any=true;return {...scene,patched:true,lines:scene.lines.map((t,k)=>zh[k]||t)};});if(any)return list;
@@ -886,7 +995,7 @@ function readable(id,dir){let scenes;try{scenes=ENGINES[id].scenes(dir);}catch{r
  // Compiled Ivory scenes have their own scan and leave the original GARbro sample limit intact.
  const sampled=id==='garbro'?scenes.filter(s=>!s.compiledIvory).slice(0,64).concat(scenes.filter(s=>s.compiledIvory)):scenes.slice(0,64);
  // SIA script order is by filename, with control-only PACs mixed among the dialogue scenes.
- for(const s of id==='sia'?scenes:sampled){try{if((s.parse?s.parse():ENGINES[id].parse(s.read())).lines.length)return true;}catch{}}return false;} /* 64: a game may open with many code-only scenes (女王蜂の王房 endings, first.ks) */
+ for(const s of id==='sia'?scenes:sampled){try{const parsed=s.parse?s.parse():ENGINES[id].parse(s.read());if((parsed.identityProjection?.lines||parsed.lines).length)return true;}catch{}}return false;} /* 64: a game may open with many code-only scenes (女王蜂の王房 endings, first.ks) */
 /* GARbro is the last resort: a folder MeguLit's own cx reader owns (encrypted KiriKiri Z xp3, cache still decrypting)
    stays unread until that cache is ready instead of going to GARbro (9-nine- Ep4 / ATRI read as garbro). */
 function ownCx(dir){return cxArchives(dir).some(f=>{try{return xp3.list(f)?.files.some(e=>e.encrypted);}catch{return false;}});}
@@ -923,4 +1032,4 @@ function preparing(dir){
 }
 /* E375 why a recognised game cannot be read (an engine's own check, e.g. encrypted WOLF archives), or null. */
 function unsupportedReason(dir){for(const e of Object.values(ENGINES)){if(typeof e.unsupported!=='function')continue;let code='';try{code=e.unsupported(dir);}catch{}if(code)return {engine:e.id,code,detail:e.REASONS?.[code]||''};}return null;}
-module.exports={layerOriginal,sceneLanguage,cxChineseOnly,cxPrepareSync,withCxProbe,ownCx,unquoteSlot,unsupportedReason,preparing,cxBuilds,chineseColumn,ENGINES,acceptsExecutable,detect,readable,read,fingerprint,parseKs,parseAst,parseRpy,pfsList,pfsRead,tlPairs,decode};
+module.exports={layerOriginal,sceneLanguage,cxChineseOnly,cxPrepareSync,withCxProbe,ownCx,unquoteSlot,unsupportedReason,preparing,cxBuilds,chineseColumn,ENGINES,acceptsExecutable,detect,readable,read,fingerprint,parseKs,parseAst,artemisPlaceholderOnly,parseRpy,pfsList,pfsRead,tlPairs,decode};

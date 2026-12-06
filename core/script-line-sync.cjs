@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+'use strict';
+const key = text => String(text || '').normalize('NFC').replace(/\s+/gu,'');
+const labels = option => [option.text,...Object.values(option.langs || {})];
+const isBody = row => row?.kind === 'dialogue' || row?.kind === 'narration';
+const roleOf = row => isBody(row) ? 'body' : row.kind==='speaker-name' ? 'ui' : row.kind;
+const simplified = langs => langs?.['zh-Hans'] || langs?.['zh-hans'] || langs?.['zh-CN'] || langs?.['zh-cn'] || langs?.zh || '';
+const accepts = (row, choice, selectedBody) => row
+  ? isBody(row) || (choice && row.kind === 'choice')
+  : selectedBody;
+
+// Keep a sequence of literal alternatives. Independent conditions need space
+// proportional to the script, even when they allow many combinations at runtime.
+function conditional(row) {
+  const parts = [];
+  let last = 0;
+  for (const branch of row.branches) {
+    const literal = row.text.slice(last,branch.start);
+    parts.push({literal, prefix:key(literal), options:branch.options.map(text=>({text,key:key(text)}))});
+    last = branch.end;
+  }
+  const tail = row.text.slice(last);
+  return observed => {
+    const misses = new Set();
+    function match(i, at) {
+      if (i === parts.length) return observed.slice(at) === key(tail) ? [] : null;
+      const memo = i+'/'+at, part = parts[i];
+      if (misses.has(memo) || !observed.startsWith(part.prefix,at)) return null;
+      at += part.prefix.length;
+      for (const option of part.options) {
+        if (!observed.startsWith(option.key,at)) continue;
+        const rest = match(i+1,at+option.key.length);
+        if (rest) return [option.text,...rest];
+      }
+      misses.add(memo);
+      return null;
+    }
+    const selected = match(0,0);
+    if (!selected) return null;
+    const text = selected.map((s,i)=>parts[i].literal+s).join('')+tail;
+    function project(offset) {
+      let delta = 0;
+      for (const [i,b] of row.branches.entries()) {
+        if (offset <= b.start) break;
+        if (offset < b.end) return b.start+delta+Math.min(offset-b.start,selected[i].length);
+        delta += selected[i].length-(b.end-b.start);
+      }
+      return offset+delta;
+    }
+    const ranges = spans => spans.map(s=>({...s,start:project(s.start),end:project(s.end)})).filter(s=>s.end>s.start);
+    return {...row,text,...(row.colors && {colors:ranges(row.colors)}),...(row.readings && {readings:ranges(row.readings)})};
+  };
+}
+
+class ScriptLineSync {
+  constructor(scripts) {
+    this.byText = new Map();
+    this.officialById = new Map();
+    this.hasScriptLines = false;
+    this.conditionals = [];
+    this.comments = new Map();
+    this.groups = [];
+    this.rows = [];
+    this.position = -1;
+    this.partialAnchor = null;
+    let start = 0;
+    for (const scene of scripts) {
+      const rows = scene.records || scene.lines;
+      for (const row of rows) {
+        this.rows[start+row.index] = row;
+        if(isBody(row)||row.kind==='choice')this.hasScriptLines=true;
+        if(row.official && simplified(row.langs)) this.officialById.set(row.id,row);
+        if (row.kind !== 'comment' && row.branches?.length) this.conditionals.push({match:conditional(row),position:start+row.index});
+        const forms = [row.text, ...Object.values(row.langs || {}), ...(row.aliases || [])];
+        for (const text of new Set(forms.map(key).filter(Boolean))) {
+          if (row.kind === 'comment') {
+            this.comments.set(text,{row,position:start+row.index});
+            continue;
+          }
+          if (!this.byText.has(text)) this.byText.set(text, []);
+          this.byText.get(text).push({row, position:start+row.index});
+        }
+      }
+      for (const group of scene.choices || []) this.groups.push({...group, after:start+group.after});
+      start += rows.length;
+    }
+  }
+  // Only the reader of the installed localization can declare a pair official. Looking up a
+  // menu or a delayed translation must never advance the script cursor to that occurrence.
+  officialTranslation(text,role,id) {
+    const observed=key(text);
+    const acceptsRole=row=>!role || (role==='line' ? isBody(row)||row.kind==='choice' : roleOf(row)===role);
+    if(id!=null){
+      const row=this.officialById.get(id);
+      return row && acceptsRole(row) && (!observed || key(row.text)===observed) ? simplified(row.langs) : '';
+    }
+    const candidates=this.byText.get(observed)?.filter(({row})=>acceptsRole(row) && key(row.text)===observed);
+    if(!candidates?.length)return '';
+    const translation=({row})=>row.official ? simplified(row.langs) : '';
+    if(role==='line' || role==='body'){
+      const current=candidates.find(c=>isBody(c.row)&&c.position===this.position);
+      if(current)return translation(current);
+    }
+    let matches=candidates;
+    if(role!=='ui' && candidates.length>1 && candidates.some(c=>c.row.kind==='choice')){
+      const active=new Set(this.groups.filter(g=>g.after===this.position).map(g=>g.id));
+      const options=candidates.filter(c=>active.has(c.row.choiceGroup));
+      if(options.length)matches=options;
+    }
+    const first=translation(matches[0]);
+    return first && matches.every(c=>translation(c)===first) ? first : '';
+  }
+  find(text, preferBody = false) {
+    const observed = key(text), exact = this.byText.get(observed);
+    const next = candidates => candidates?.find(c => c.position >= this.position) || candidates?.[0];
+    const literal = next(preferBody ? exact?.filter(c => isBody(c.row)) : exact);
+    if (literal) return literal;
+    let first = null;
+    for (const candidate of this.conditionals) {
+      const row = candidate.match(observed);
+      if (!row || (preferBody && !isBody(row))) continue;
+      const hit = {row,position:candidate.position};
+      if (hit.position >= this.position) return hit;
+      first ||= hit;
+    }
+    return first || next(exact) || this.comments.get(observed) || null;
+  }
+  /* a text the script holds only as a speaker name (no line of any other kind has it) */
+  nameOnly(text) {
+    const rows = this.byText.get(key(text));
+    return !!rows && rows.every(c => c.row.kind === 'speaker-name');
+  }
+  observe(text, preferBody = false) {
+    const hit = this.find(text, preferBody);
+    if (isBody(hit?.row)) this.partialAnchor = this.position = hit.position;
+    return hit?.row;
+  }
+  /* the choice group the script puts right after the current line, when `text` (a side copy of the page) holds every one of its
+     option labels after that line's own text (ライムライト・レモネードジャム: 「…どちらとも、余裕はなさそうだけど……。陽見さん莉々子陽見さん莉々子」);
+     the line's own words never count (「陽見さんに伝えるか、莉々子に伝えるか」 names both options one line earlier) */
+  optionsAfter(text) {
+    const page = key(text), shown = g => g.options.filter(o=>!o.conditional);
+    const groups = this.groups.filter(g=>!g.partial && shown(g).length>=2);
+    /* a choice screen with no line before it (a save loaded at the choice): the text is nothing but one group's labels, drawn once
+       or more (「陽見さん莉々子陽見さん莉々子」); groups with the same labels are the same screen to the reader */
+    const unit = g => shown(g).map(o=>key(o.text)).join('');
+    const only = groups.filter(g=>{const u=unit(g);return !!u && page.length%u.length===0 && page===u.repeat(page.length/u.length);});
+    if (only.length && only.every(g=>unit(g)===unit(only[0]))) {const g=only.find(x=>x.after===this.position)||only[0];return {...g,options:shown(g)};}
+    const row = this.rows[this.position];
+    if (!isBody(row)) return null;
+    const after = groups.filter(g=>g.after===this.position);
+    if (after.length !== 1) return null;
+    const line = key(row.text), at = page.lastIndexOf(line);
+    if (!line || at < 0) return null;
+    const tail = page.slice(at+line.length), options = shown(after[0]);
+    return options.every(o=>labels(o).some(l=>key(l) && tail.includes(key(l)))) ? {...after[0],options} : null;
+  }
+  displayOptions(group,observed) {
+    const keys=observed.map(key);
+    const lang=group.options.flatMap(o=>Object.keys(o.langs||{})).find(lang=>
+      keys.every(k=>group.options.some(o=>key(o.langs?.[lang]||o.text)===k)));
+    return group.options.map(o=>o.langs?.[lang]||o.text);
+  }
+  choiceGroup(options) {
+    const keys = options.map(key);
+    const has=(option,k)=>!!k&&labels(option).some(text=>key(text)===k);
+    const matches = this.groups.filter(g=>!g.partial && keys.length && keys.every(k=>g.options.some(o=>has(o,k))));
+    const current=matches.find(g=>g.after===this.position);
+    if(!current){
+      const partial=this.groups.filter(g=>g.partial && g.after===this.partialAnchor && g.options.some(o=>keys.some(k=>has(o,k))));
+      if(partial.length===1){
+        const known=partial[0].options.slice();
+        return {...partial[0],options:options.map((text,i)=>{
+          const match=known.findIndex(option=>has(option,keys[i]));
+          return match===-1?{text,observedOnly:true}:known.splice(match,1)[0];
+        })};
+      }
+      if(partial.length)return null;
+    }
+    const group=current || (matches.length===1 ? matches[0] : null);
+    if (!group?.options.some(o=>o.conditional)) return group;
+    const available = keys.slice();
+    const observe = option => {
+      const forms = labels(option).map(key);
+      const index = available.findIndex(seen=>forms.includes(seen));
+      if (index < 0) return false;
+      available.splice(index,1);
+      return true;
+    };
+    group.options.filter(o=>!o.conditional).forEach(observe);
+    return {...group,options:group.options.filter(o=>!o.conditional || observe(o))};
+  }
+}
+module.exports = {ScriptLineSync,isBody,accepts};

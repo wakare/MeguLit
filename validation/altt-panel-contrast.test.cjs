@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
+const {openAppPage} = require('./helpers/edge-page-ready.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -11,8 +12,8 @@ const { startEdge } = require('./library-views-perf.cjs');
 
 const web = path.join(__dirname, '..', 'web');
 const types = {'.html':'text/html; charset=utf-8', '.css':'text/css', '.js':'text/javascript', '.svg':'image/svg+xml', '.webp':'image/webp', '.woff2':'font/woff2'};
-const backgroundKey = 'tome-menu-background';
-const menu = '.tomoyo-cn-dialog[open]';
+const backgroundKey = 'megulit-menu-background';
+const menu = '.megulit-cn-dialog[open]';
 const textTab = `${menu} [data-menu-category=text]`;
 const hasEdge = [process.env.MEGULIT_EDGE, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
  'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].some(file => file && fs.existsSync(file));
@@ -81,21 +82,18 @@ async function withReader(run) {
    await cdp.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile:false});
    await cdp.send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]});
    const url = `http://127.0.0.1:${server.address().port}/reader/index.html?fixture=${++page}`;
-   const navigation = await cdp.send('Page.navigate', {url});
-   assert.ok(!navigation.errorText, `Reader navigation failed: ${navigation.errorText}`);
-   // The reader loads its modules serially. Leave time for startup on a busy CI runner.
-   await waitFor(cdp, `location.href === ${JSON.stringify(url)} && !!window.__TOME_READER_READY__`, 20000);
+   await openAppPage(cdp, 'reader', url);
    await cdp.evaluate(`(${function (backdrop) {
     const frame = document.createElement('div');
     frame.style.cssText = 'position:fixed;inset:0;z-index:-2147483647;pointer-events:none';
     frame.style.background = backdrop;
     document.body.prepend(frame);
-    const b = window.__tomoyoChinese;
-    window.__tomoyoMode.set('translation');
+    const b = window.__megulitChinese;
+    window.__megulitMode.set('translation');
     b.galStatus({bound:true,interfaceMode:'translation'});
     b.galLayout({clientX:0,clientY:0,clientWidth:innerWidth,clientHeight:innerHeight,surfaceWidth:innerWidth,surfaceHeight:innerHeight});
    }})(${JSON.stringify(backdrop)})`);
-   if (home || game) await waitFor(cdp, `getComputedStyle(document.documentElement).getPropertyValue('--tome-menu-image').startsWith('url(')`);
+   if (home || game) await waitFor(cdp, `getComputedStyle(document.documentElement).getPropertyValue('--megulit-menu-image').startsWith('url(')`);
   }
   await run(cdp, load);
  } finally {
@@ -116,33 +114,26 @@ async function openMenu(cdp) {
  await cdp.send('Input.dispatchKeyEvent', {type:'keyUp', ...key});
  await waitFor(cdp, `!!document.querySelector('${menu} [data-menu-key=text]')`);
  await cdp.evaluate(`document.querySelector('${menu} [data-menu-key=text]').click();
-  dispatchEvent(new CustomEvent('tome-region-applied',{detail:{surfaceWidth:innerWidth,surfaceHeight:innerHeight}}))`);
+  dispatchEvent(new CustomEvent('megulit-region-applied',{detail:{surfaceWidth:innerWidth,surfaceHeight:innerHeight}}))`);
  await waitFor(cdp, `(() => {
   const panel = document.querySelector('${menu}');
-  return !panel.dataset.surfacePending && !panel.classList.contains('tome-menu-enter') && getComputedStyle(panel).opacity === '1';
+  return !panel.dataset.surfacePending && !panel.classList.contains('megulit-menu-enter') && getComputedStyle(panel).opacity === '1';
  })()`);
 }
 
-const menuText = [`${textTab} label:has([name=galTypewriter])`, `${textTab} .tome-ac-switch-slider + small`,
+const menuText = [`${textTab} label:has([name=galTypewriter])`, `${textTab} .megulit-ac-switch-slider + small`,
  `${textTab} .mg-subtabs button[aria-selected=false]`, `${menu} [data-menu-key=misc]`];
-const logText = ['.tome-log-src','.tome-log-tr:not([hidden])'];
-const cardText = ['.tomoyo-sense > div','.tomoyo-word-reading','.tomoyo-word-pos'];
-const logState = () => ({'tomoyo-backlog-session':JSON.stringify([{src:'窓を開ける。',tr:'打开窗户。',at:Date.now()}])});
-const phraseText = ['.tomoyo-word-row:not(.tomoyo-word-minor)>summary>strong','.tomoyo-chunk-role','.tomoyo-row-meaning','.tomoyo-row-pos'];
-const speakerState = () => ({'tomoyo-backlog-session':JSON.stringify([
+const logText = ['.megulit-log-src','.megulit-log-tr:not([hidden])'];
+const cardText = ['.megulit-sense > div','.megulit-word-reading','.megulit-word-pos'];
+const logState = () => ({'megulit-backlog-session':JSON.stringify([{src:'窓を開ける。',tr:'打开窗户。',at:Date.now()}])});
+const phraseText = ['.megulit-word-row:not(.megulit-word-minor)>summary>strong','.megulit-chunk-role','.megulit-row-meaning','.megulit-row-pos'];
+const speakerState = () => ({'megulit-backlog-session':JSON.stringify([
  {src:'窓を開ける。',tr:'打开窗户。',at:Date.now()-5000},
  {src:'司\n「明日は晴れる。」',tr:'明天会放晴。',at:Date.now()}
 ])});
-const opaquePictures = {'tome-menu-background':JSON.stringify({
+const opaquePictures = {'megulit-menu-background':JSON.stringify({
  panels:Object.fromEntries(['menu','log','card'].map(panel => [panel,{alpha:100,dim:0,blur:0,saturate:100}]))
 })};
-
-function luminance(rgb) {
- return rgb.slice(0,3).map(value => {
-  const s = value / 255;
-  return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
- }).reduce((sum,value,i) => sum + value * [.2126,.7152,.0722][i], 0);
-}
 
 // Remove the glyphs to sample their composited background. The text scan pairs screenshots
 // so borders and clipped pixels beside the glyphs do not count as the text background.
@@ -188,10 +179,10 @@ async function measureContrast(cdp,selectors,directText,scan = false) {
    const target = document.querySelector(selector);
    if (!target) {
     if (scan) return [];
-    const card = document.querySelector('.tomoyo-selection-card');
+    const card = document.querySelector('.megulit-selection-card');
     throw Error(`Missing text: ${selector}\n${visibilityDetails(null,card)}`);
    }
-   const panel = target.closest('.tomoyo-selection-card');
+   const panel = target.closest('.megulit-selection-card');
    const card = panel?.getBoundingClientRect();
    const viewport = {left:Math.max(0,card?.left ?? 0),top:Math.max(0,card?.top ?? 0),
     right:Math.min(innerWidth,card?.right ?? innerWidth),bottom:Math.min(innerHeight,card?.bottom ?? innerHeight)};
@@ -244,26 +235,19 @@ async function measureContrast(cdp,selectors,directText,scan = false) {
  }})(${JSON.stringify(selectors)},${directText},${scan},${textVisibilityDetails})`);
  if (!probes) return null;
  try {
-  const boxes = probes.flat().map(area => area.box);
   const before = directText ? await cdp.send('Page.captureScreenshot',{format:'png'}) : null;
   await cdp.evaluate('window.maskContrastProbe()');
   await frame(cdp);
-  const result = await screenshotPixels(cdp,boxes);
-  if (before && !await cdp.evaluate('window.contrastProbeIsStable()')) return null;
-  const withText = before ? await screenshotPixels(cdp,boxes,before.data) : [];
-  const readings = probes.map(areas => areas.map(({fg,alpha,color,text}) => {
-   const pixels = result.shift(), painted = withText.shift();
-   let min = Infinity, glyphMin = Infinity;
-   for (let i=0; i<pixels.length; i+=4) {
-    const rgb = pixels.slice(i,i+3);
-    const back = luminance(rgb);
-    const front = luminance(rgb.map((channel,k) => channel*(1-alpha)+fg[k]*alpha));
-    const ratio = (Math.max(front,back)+.05)/(Math.min(front,back)+.05);
-    min = Math.min(min,ratio);
-    if (painted && rgb.some((channel,k) => Math.abs(channel-painted[i+k]) >= 8)) glyphMin = Math.min(glyphMin,ratio);
-   }
-   return {ratio:Number.isFinite(glyphMin)?glyphMin:min,color,rgb:fg.slice(0,3),alpha,text};
-  }).reduce((worst,reading) => reading.ratio < worst.ratio ? reading : worst));
+  const after = await cdp.send('Page.captureScreenshot',{format:'png'});
+  // Decode the two painted frames once. Only the minimum per selector crosses CDP.
+  const readings = await cdp.evaluate(`(async () => {
+   const decode = ${screenshotCanvas};
+   const masked = await decode(${JSON.stringify(after.data)});
+   const painted = ${before ? `await decode(${JSON.stringify(before.data)})` : 'null'};
+   if (painted && !window.contrastProbeIsStable()) return null;
+   return (${contrastReadings})(${JSON.stringify(probes)},masked,painted);
+  })()`);
+  if (!readings) return null;
   return Object.fromEntries(selectors.map((selector,i) => [selector,readings[i]]));
  } finally {
   await cdp.evaluate('window.restoreContrastProbe(); delete window.restoreContrastProbe; delete window.maskContrastProbe; delete window.contrastProbeIsStable;');
@@ -299,46 +283,75 @@ async function lookupContrast(cdp, selectors) {
  return ratios;
 }
 
-async function screenshotPixels(cdp, boxes, data) {
- if (!data) ({data} = await cdp.send('Page.captureScreenshot',{format:'png'}));
- return cdp.evaluate(`(${async function (data, boxes) {
-  const image = new Image();
-  image.src = 'data:image/png;base64,' + data;
-  await image.decode();
-  const canvas = new OffscreenCanvas(image.width,image.height);
-  const ctx = canvas.getContext('2d',{willReadFrequently:true});
-  ctx.drawImage(image,0,0);
-  return boxes.map(box => Array.from(ctx.getImageData(...box).data));
- }})(${JSON.stringify(data)},${JSON.stringify(boxes)})`);
+
+async function screenshotCanvas(data) {
+ const image = new Image();
+ image.src = 'data:image/png;base64,' + data;
+ await image.decode();
+ const canvas = new OffscreenCanvas(image.width,image.height);
+ const ctx = canvas.getContext('2d',{willReadFrequently:true});
+ ctx.drawImage(image,0,0);
+ return ctx;
+}
+
+function contrastReadings(probes, masked, painted) {
+ function linear(value) {
+  const s = value / 255;
+  return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+ }
+ function luminance(r,g,b) {
+  return .2126*linear(r) + .7152*linear(g) + .0722*linear(b);
+ }
+ function measure({box,fg,alpha,color,text}) {
+  const pixels = masked.getImageData(...box).data;
+  const ink = painted?.getImageData(...box).data;
+  let min = Infinity, glyphMin = Infinity, last = -1, ratio;
+  for (let i=0; i<pixels.length; i+=4) {
+   const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+   const rgb = (r<<16) | (g<<8) | b;
+   if (rgb !== last) {
+    const back = luminance(r,g,b);
+    const front = luminance(r*(1-alpha)+fg[0]*alpha,g*(1-alpha)+fg[1]*alpha,b*(1-alpha)+fg[2]*alpha);
+    ratio = (Math.max(front,back)+.05)/(Math.min(front,back)+.05);
+    min = Math.min(min,ratio);
+    last = rgb;
+   }
+   if (ink && (Math.abs(r-ink[i])>=8 || Math.abs(g-ink[i+1])>=8 || Math.abs(b-ink[i+2])>=8)) {
+    glyphMin = Math.min(glyphMin,ratio);
+   }
+  }
+  return {ratio:Number.isFinite(glyphMin)?glyphMin:min,color,rgb:fg.slice(0,3),alpha,text};
+ }
+ return probes.map(areas => areas.map(measure).reduce((worst,reading) => reading.ratio < worst.ratio ? reading : worst));
 }
 
 async function openLog(cdp) {
- await cdp.evaluate(`window.__tomoyoChinese.openBacklog();
-  dispatchEvent(new CustomEvent('tome-region-applied',{detail:{surfaceWidth:innerWidth,surfaceHeight:innerHeight}}));`);
+ await cdp.evaluate(`window.__megulitChinese.openBacklog();
+  dispatchEvent(new CustomEvent('megulit-region-applied',{detail:{surfaceWidth:innerWidth,surfaceHeight:innerHeight}}));`);
  await waitFor(cdp, `(() => {
-  const panel = document.querySelector('.tome-backlog[data-shown]');
-  return panel && getComputedStyle(panel).opacity === '1' && getComputedStyle(panel.querySelector('.tome-log-list')).opacity === '1';
+  const panel = document.querySelector('.megulit-backlog[data-shown]');
+  return panel && getComputedStyle(panel).opacity === '1' && getComputedStyle(panel.querySelector('.megulit-log-list')).opacity === '1';
  })()`);
 }
 
 async function openCard(cdp) {
  await cdp.evaluate(`(async () => {
-  const b = window.__tomoyoChinese;
+  const b = window.__megulitChinese;
   b.localLookup = async () => ({entries:[{spellings:['窓'],readings:['まど'],pos:['名詞'],definitions:['窗户']}]});
   await b.openLocalSelection({text:'窓を開ける',start:0,end:1},{left:500,right:526,top:480,bottom:510,width:26,height:30});
  })()`);
- await waitFor(cdp, `!!document.querySelector('.tomoyo-selection-card .tomoyo-sense')`);
+ await waitFor(cdp, `!!document.querySelector('.megulit-selection-card .megulit-sense')`);
 }
 
 async function openPhrase(cdp) {
  await cdp.evaluate(`(${async function () {
-  const b = window.__tomoyoChinese,phrase = '明日は晴れる';
+  const b = window.__megulitChinese,phrase = '明日は晴れる';
   const part = (surface,reading,pos,definition) => ({surface,entries:[{spellings:[surface],readings:[reading],pos:[pos],definitions:[definition]}]});
   const parts = [part('明日','あした','名詞','明天'),part('は','は','助詞','主题助词'),part('晴れる','はれる','動詞','放晴')];
   b.localLookup = async () => ({selection_analysis:{surface:phrase,exact:false,parts}});
   await b.openLocalSelection({text:phrase,start:0,end:phrase.length},{left:500,right:560,top:480,bottom:510,width:60,height:30});
  }})()`);
- await waitFor(cdp, `!!document.querySelector('.tomoyo-selection-card .tomoyo-chunk-role')`);
+ await waitFor(cdp, `!!document.querySelector('.megulit-selection-card .megulit-chunk-role')`);
 }
 
 async function visiblePanelText(cdp, root) {
@@ -354,7 +367,7 @@ async function visiblePanelText(cdp, root) {
 async function scanPanelText(cdp, root) {
  const labels = await cdp.evaluate(`(${function (root) {
   const panel = document.querySelector(root);
-  const surface = panel.querySelector(':scope > .tome-menu-bg').getBoundingClientRect();
+  const surface = panel.querySelector(':scope > .megulit-menu-bg').getBoundingClientRect();
   const walk = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
   const elements = new Map();
   for (let node; (node = walk.nextNode());) {
@@ -395,13 +408,13 @@ async function scanPanelText(cdp, root) {
 
 async function openAiResult(cdp, kind, text, selector) {
  await cdp.evaluate(`(${function (kind,text) {
-  const original = window.__tomoyoTranslateRequest, bridge = window.__tomoyoChinese;
-  window.__tomoyoTranslateRequest = raw => {
+  const original = window.__megulitTranslateRequest, bridge = window.__megulitChinese;
+  window.__megulitTranslateRequest = raw => {
    const message = JSON.parse(raw);
    if (message.type !== 'lookupExplain') return original(raw);
    queueMicrotask(() => bridge.lookupDeliver(message.id,{kind,text},''));
   };
-  document.querySelector('.tomoyo-selection-card [data-mg-ai="'+kind+'"]').click();
+  document.querySelector('.megulit-selection-card [data-mg-ai="'+kind+'"]').click();
  }})(${JSON.stringify(kind)},${JSON.stringify(text)})`);
  await waitFor(cdp, `!!document.querySelector('${selector}')`);
 }
@@ -438,7 +451,7 @@ async function sampleLookupCardText(cdp, card) {
 async function sampleMenuPage(cdp,scene,readings) {
  await frame(cdp);
  await cdp.evaluate(`(() => {
-  const content = document.querySelector('${menu} .tomoyo-menu-content');
+  const content = document.querySelector('${menu} .megulit-menu-content');
   for (const details of content.querySelectorAll('details')) if (details.offsetHeight) details.open = true;
   content.scrollTop = 0;
  })()`);
@@ -447,7 +460,7 @@ async function sampleMenuPage(cdp,scene,readings) {
   await frame(cdp);
   readings[`${scene}/${scroll}`] = await visiblePanelText(cdp,menu);
   scroll = await cdp.evaluate(`(() => {
-   const content = document.querySelector('${menu} .tomoyo-menu-content');
+   const content = document.querySelector('${menu} .megulit-menu-content');
    const previous = content.scrollTop;
    content.scrollTop = previous + Math.max(1,content.clientHeight-90);
    return content.scrollTop > previous ? content.scrollTop : 0;
@@ -462,8 +475,8 @@ async function menuPictureTextSamples(cdp,load,fixture) {
  await cdp.evaluate(`(() => {
   const style = document.createElement('style');
   // Measure fully shown labels, including text that can scroll through the decorative edge fade.
-  style.textContent = '.tomoyo-cn-dialog *, .tome-backlog *, .tomoyo-selection-card *{transition:none!important;animation:none!important;overflow-anchor:none!important}'
-   + '.tomoyo-cn-dialog .tomoyo-menu-content{mask-image:none!important}';
+  style.textContent = '.megulit-cn-dialog *, .megulit-backlog *, .megulit-selection-card *{transition:none!important;animation:none!important;overflow-anchor:none!important}'
+   + '.megulit-cn-dialog .megulit-menu-content{mask-image:none!important}';
   document.head.appendChild(style);
   return document.fonts.ready.then(() => true);
  })()`);
@@ -472,7 +485,7 @@ async function menuPictureTextSamples(cdp,load,fixture) {
   await cdp.evaluate(`document.querySelector('${menu} [data-menu-key="${tab}"]').click()`);
   await sampleMenuPage(cdp,`Alt+T/${tab}`,readings);
   if (tab === 'voice') {
-   const note = `${menu} .tome-voice-pack-body > small`;
+   const note = `${menu} .megulit-voice-pack-body > small`;
    await waitFor(cdp, `!!document.querySelector(${JSON.stringify(note)})?.textContent`);
    // Scroll directly to the deletion warning even if the normal pass lands either side of it.
    await scrollToText(cdp,note);
@@ -509,8 +522,8 @@ async function menuPictureTextSamples(cdp,load,fixture) {
 async function pictureTextSamples(cdp,load,themeMode) {
  const fixture = {...white,themeMode,accent:'#ffffff',state:opaquePictures};
  const readings = await menuPictureTextSamples(cdp,load,fixture);
- const backlog = '.tome-backlog[data-shown]', card = '.tomoyo-selection-card';
- await load({...fixture,state:{...opaquePictures,...speakerState(),'tome-log-settings':'{"showTime":true}'}});
+ const backlog = '.megulit-backlog[data-shown]', card = '.megulit-selection-card';
+ await load({...fixture,state:{...opaquePictures,...speakerState(),'megulit-log-settings':'{"showTime":true}'}});
  await openLog(cdp);
  readings['对话记录/菜单'] = await visiblePanelText(cdp,backlog);
  await cdp.evaluate(`(() => {
@@ -518,7 +531,7 @@ async function pictureTextSamples(cdp,load,themeMode) {
   input.value = '晴';
   input.dispatchEvent(new Event('input',{bubbles:true}));
  })()`);
- const hit = '.tome-log-hit';
+ const hit = '.megulit-log-hit';
  await waitFor(cdp,`!!document.querySelector('${hit}')`);
  const search = await contrastDetails(cdp,[hit]);
  readings['对话记录/搜索'] = [{label:hit,...search[hit]}];
@@ -542,7 +555,11 @@ async function menuPixel(cdp) {
   const panel = document.querySelector('${menu}').getBoundingClientRect();
   return [Math.floor(panel.left + panel.width * .68), Math.floor(panel.top+14),1,1];
  })()`);
- return (await screenshotPixels(cdp,[point]))[0].slice(0,3);
+ const {data} = await cdp.send('Page.captureScreenshot',{format:'png'});
+ return cdp.evaluate(`(async () => {
+  const canvas = await (${screenshotCanvas})(${JSON.stringify(data)});
+  return Array.from(canvas.getImageData(...${JSON.stringify(point)}).data.slice(0,3));
+ })()`);
 }
 
 function assertAA(ratios) {
@@ -576,18 +593,18 @@ if (require.main === module) {
    const lookup = await lookupContrast(cdp,phraseText);
    await load({...white,themeMode,state:{...opaquePictures,...speakerState()}});
    await openLog(cdp);
-   assertAA({...lookup,...await contrast(cdp,['.tome-log-name b',...logText])});
+   assertAA({...lookup,...await contrast(cdp,['.megulit-log-name b',...logText])});
   }
   await load({...white,themeMode:'light',accent:'#ffffff',state:{...opaquePictures,...speakerState()}});
   await openLog(cdp);
   await cdp.evaluate(`(() => {
-   const search = document.querySelector('.tome-backlog input[type=search]');
+   const search = document.querySelector('.megulit-backlog input[type=search]');
    search.value = '晴';
    search.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
-  await waitFor(cdp, `!!document.querySelector('.tome-backlog .tome-log-hit')`);
+  await waitFor(cdp, `!!document.querySelector('.megulit-backlog .megulit-log-hit')`);
   await frame(cdp);
-  assertAA(await contrast(cdp,['.tome-backlog .tome-log-hit']));
+  assertAA(await contrast(cdp,['.megulit-backlog .megulit-log-hit']));
  }));
  test('all panel text stays readable in both themes over a white picture and white game', {...options,timeout:150000},() => withReader(async (cdp,load) => {
   for (const themeMode of ['dark','light']) {
@@ -596,8 +613,8 @@ if (require.main === module) {
    const cappedDark = await menuPictureTextSamples(cdp,load,{...white,themeMode,home:[48,48,48],state:settings});
    for (const [page,readings] of Object.entries(cappedDark)) samples[`暗图/${page}`] = readings;
    for (const [panel,expected] of [
-    ['Alt+T/text/0','tomoyo-slider-value'], ['对话记录/菜单','司'],
-    ['点读卡/多词','tomoyo-chunk-role'], ['点读卡/归纳义项','整理窗边'], ['点读卡/上下文解释','mg-ai-tag'],
+    ['Alt+T/text/0','megulit-slider-value'], ['对话记录/菜单','司'],
+    ['点读卡/多词','megulit-chunk-role'], ['点读卡/归纳义项','整理窗边'], ['点读卡/上下文解释','mg-ai-tag'],
    ]) {
     assert.ok(samples[panel].some(x => x.label.includes(expected) || x.text.includes(expected)), `${themeMode}: ${panel} omitted ${expected}`);
    }
@@ -607,7 +624,7 @@ if (require.main === module) {
   }
  }));
  test('dark grey and dark blue pictures stay within a few RGB levels of the original',options,() => withReader(async (cdp,load) => {
-  const opacity = () => cdp.evaluate(`Number(getComputedStyle(document.querySelector('${menu} .tome-menu-bg')).opacity)`);
+  const opacity = () => cdp.evaluate(`Number(getComputedStyle(document.querySelector('${menu} .megulit-menu-bg')).opacity)`);
   const savedLow = {[backgroundKey]:JSON.stringify({panels:{menu:{alpha:30,dim:0,blur:0,saturate:100}}})};
   await load({...white,state:savedLow});
   await openMenu(cdp);
@@ -629,10 +646,10 @@ if (require.main === module) {
   const saved = JSON.stringify({panels:{menu:{alpha:30}}});
   await load({home:[255,255,255],backdrop:'#3c405e',state:{[backgroundKey]:saved}});
   await openMenu(cdp);
-  await cdp.evaluate(`window.panelFixturePictures.home = ''; window.__tomoyoChinese.hostRefreshAppearance()`);
-  await waitFor(cdp,`getComputedStyle(document.querySelector('${menu} .tome-menu-bg>i')).backgroundImage === 'none'`);
+  await cdp.evaluate(`window.panelFixturePictures.home = ''; window.__megulitChinese.hostRefreshAppearance()`);
+  await waitFor(cdp,`getComputedStyle(document.querySelector('${menu} .megulit-menu-bg>i')).backgroundImage === 'none'`);
   const result = await cdp.evaluate(`(() => {
-   const layer = document.querySelector('${menu} .tome-menu-bg');
+   const layer = document.querySelector('${menu} .megulit-menu-bg');
    return {alpha:getComputedStyle(layer).opacity,saved:localStorage.getItem('${backgroundKey}')};
   })()`);
   assert.deepEqual(result,{alpha:'0.3',saved});
@@ -668,10 +685,10 @@ if (require.main === module) {
    };
   }})()`);
   const refresh = setting => cdp.evaluate(`localStorage.setItem('${backgroundKey}',${JSON.stringify(setting)});
-   window.__tomoyoChinese.hostRefreshAppearance()`);
+   window.__megulitChinese.hostRefreshAppearance()`);
   await cdp.evaluate('window.panelFixturePictures.home = [255,255,255]');
   await refresh(settings(20,30));
-  const image = panel => `document.documentElement.style.getPropertyValue('--tome-${panel}-image')`;
+  const image = panel => `document.documentElement.style.getPropertyValue('--megulit-${panel}-image')`;
   await waitFor(cdp, `${image('card')}.startsWith('url(')`);
   const log = await cdp.evaluate(image('log'));
   assert.equal(log,await cdp.evaluate(image('card')),'panels with identical effects must reuse the same image');
@@ -683,7 +700,7 @@ if (require.main === module) {
   await waitFor(cdp,`window.panelPictureTest.reclaimed && window.panelPictureTest.stale.size === 0`);
   const unused = await cdp.evaluate(`(() => {
    const css = document.documentElement.style;
-   const refs = new Set(['menu','log','card'].flatMap(p=>['image','readable-image'].map(prop=>css.getPropertyValue('--tome-'+p+'-'+prop))));
+   const refs = new Set(['menu','log','card'].flatMap(p=>['image','readable-image'].map(prop=>css.getPropertyValue('--megulit-'+p+'-'+prop))));
    return [...window.panelPictureTest.live].filter(url=>!refs.has(url));
   })()`);
   assert.equal(await cdp.evaluate(image('log')),log,'a canceled result must leave the selected log picture in place');
@@ -694,7 +711,7 @@ if (require.main === module) {
    const state = {[backgroundKey]:JSON.stringify({surfaces:{menu:surface},panels:{menu:{alpha:30}}})};
    await load({...white,state});
    await openMenu(cdp);
-   const alpha = await cdp.evaluate(`getComputedStyle(document.querySelector('${menu} .tome-menu-bg')).opacity`);
+   const alpha = await cdp.evaluate(`getComputedStyle(document.querySelector('${menu} .megulit-menu-bg')).opacity`);
    assert.equal(alpha,expected,surface);
   }
  }));

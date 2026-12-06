@@ -13,7 +13,8 @@
 //  - a row cluster whose count equals n learns the text area (its bounding box, grown by one glyph height) and the
 //    atlas sizes that drew there. Learning hides nothing.
 //  - after that, while armed (a LINE in the last 60 s, no OFF), glyph-like quads from the learned atlases whose centre
-//    lies in the text area are left out. The first one per line is a "hit".
+//    lies in the text area are left out. The first hidden draw per line is a "hit". The CMVS startup strategy
+//    verifies and masks the cells of a traced body row before publishing the first hit and placement.
 #pragma once
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include <functional>
 #include <utility>
 #include <cmath>
+#include "CmvsBodyStrategy.h"
 #include <stdio.h>
 
 struct Quad { float x0, y0, x1, y1, u0, v0, u1, v1; unsigned first; unsigned col = 0xffffffffu; bool hasCol = false; unsigned glyph = 0; }; // col: vertex colour 0xAARRGGBB of the quad's first vertex
@@ -47,10 +49,19 @@ struct NativeGroupOrder {
 template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
  explicit OrderedGlyphLearner(GroupOrder order = {}) : GroupOrder(std::move(order)) {}
  struct Rect { float x0, y0, x1, y1; bool traced = false; };
- struct Seen { Rect r; unsigned firstAt, lastFrame, glyph, tracedAt; };
- struct Group { void *rt, *tex; unsigned tw, th, rtW, rtH; std::map<long long, Seen> keys; std::vector<Rect> frame, prev; unsigned prevFrame; };
+ struct Seen { Rect r; unsigned firstAt, lastFrame, glyph, tracedAt; bool fixedCell = false; };
+ struct Group { void *rt, *tex; unsigned tw, th, rtW, rtH; std::map<long long, Seen> keys; std::vector<Rect> frame, prev; unsigned prevFrame; CmvsBodyAtlas<Rect> cmvs; };
  std::function<void(const std::string &)> emit; void (*log)(const char *, ...) = nullptr;
  bool readOnly = false;
+ bool bodyRecheck = false;
+ using BodyStrategy = CmvsBodyStrategy<OrderedGlyphLearner>;
+ BodyStrategy cmvs;
+
+ typename BodyStrategy::Frame CmvsFrame() const {
+  return {bodyRecheck && !readOnly, learned, areaTraced, hitSent, hiddenSent, reported,
+          frameNo, bbW, bbH, seq, n, lineAt, prevLineAt, cmvs.bodyReportAt,
+          areaRt, areaW, areaH, glyphH, area, blankAt, lastRects, earlierRects};
+ }
  // line
  std::vector<bool> blankAt; unsigned nb = 0; // the line with its interior blanks (engines that draw a blank glyph for a space)
  /* 2026-11-20 (CHAOS;CHILD: a page keeps its earlier lines while the next one types out): the places the earlier lines of the page
@@ -67,6 +78,7 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
 
  // one group per (render target, texture): two atlases of the same size (glyph sheet and UI sheet) never mix
  long long GroupKey(void *rt, void *tex) const { return GroupOrder::operator()(rt, tex); }
+ bool LearnedAtlas(void *tex) const { return atlases.count(GroupKey(nullptr, tex)) > 0; }
  // a glyph sheet made for one line is sized to that line (e.g. 76 x 88), unlike UI / font atlases (powers of two)
  static bool LineSized(unsigned w, unsigned h) { auto p2 = [](unsigned v) { return v && !(v & (v - 1)); }; return !(p2(w) && p2(h)) && w * h <= 1024u * 256u; }
  bool Armed(unsigned now) const { return n > 0 && (int)(armedUntil - now) > 0; }
@@ -292,6 +304,7 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
  std::vector<int> Draw(void *tex, unsigned tw, unsigned th, void *rt, unsigned rtW, unsigned rtH, unsigned backW, unsigned backH, const std::vector<Quad> &q, unsigned now) {
   std::vector<int> drop; bbW = backW; bbH = backH;
   long long gk = GroupKey(rt, tex); Group *g = nullptr; bool armed = Armed(now);
+  bool startupDrop = false;
   // a texture first used for this line (per-line glyph sheets); UI sheets in use before the line never count as sheets
   bool freshTex = false; { auto ft = texFirst.find(tex); if (ft == texFirst.end()) { if (texFirst.size() > 8192) texFirst.clear(); texFirst[tex] = now; ft = texFirst.find(tex); } freshTex = (int)(ft->second - (lineAt - 3000)) >= 0; }
   for (size_t i = 0; i < q.size(); i++) {
@@ -302,30 +315,54 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    if (g->prevFrame != frameNo) { g->prev.swap(g->frame); g->frame.clear(); g->prevFrame = frameNo; }
    if (g->frame.size() < 4096) g->frame.push_back(r);
    long long k = ((long long)(int)(x.x0 * 0.5f) << 44) ^ ((long long)(int)(x.y0 * 0.5f) << 30) ^ ((long long)(int)(x.u0 * 4096) << 15) ^ (long long)(int)(x.v0 * 4096);
+   const bool cmvsAtlas = BodyStrategy::UsesBodyAtlas(bodyRecheck, *g);
+   const bool startup = cmvsAtlas && armed && !texRt && BodyStrategy::StartupAtlas(*g, seq, frameNo, backW, backH);
+   const bool fixedCell = cmvsAtlas && !texRt && (!learned || startup) && BodyStrategy::FixedCell(x, k);
    auto it = g->keys.find(k);
    if (it == g->keys.end()) {
     if (g->keys.size() > 20000) g->keys.clear();
-    g->keys[k] = Seen{ r, now, frameNo, x.glyph, now };
+    g->keys[k] = Seen{ r, now, frameNo, x.glyph, now, fixedCell };
    } else {
     Seen &seen = it->second;
-    seen.lastFrame = frameNo; seen.r.traced = r.traced;
+    seen.lastFrame = frameNo;
+    if (cmvsAtlas && !readOnly) seen.r = r;
+    else seen.r.traced = r.traced;
+    seen.fixedCell = fixedCell;
     // A texture cell can be rewritten at the same UV, on the same screen position.
     if (x.glyph && x.glyph != seen.glyph) { seen.glyph = x.glyph; seen.tracedAt = now; }
    }
    // learned atlas on the learned target; or, for engines that build a small glyph sheet per line (a new texture every
    // line), any glyph quad of the learned glyph height on a target of the learned size (effect buffers drawn twice)
-   bool sameAtlas = rtW == areaW && rtH == areaH && atlases.count(GroupKey(nullptr, tex)), sheet = freshTex && LineSized(tw, th) && rtW == areaW && rtH == areaH && std::fabs((x.y1 - x.y0) - glyphH) <= glyphH * 0.25f;
+   bool sameAtlas = rtW == areaW && rtH == areaH && LearnedAtlas(tex), sheet = freshTex && LineSized(tw, th) && rtW == areaW && rtH == areaH && std::fabs((x.y1 - x.y0) - glyphH) <= glyphH * 0.25f;
    // glyph height only: a wait cursor or icon drawn from the same sheet inside the area stays
-   bool glyphSize = std::fabs((x.y1 - x.y0) - glyphH) <= glyphH * 0.2f;
+   bool glyphSize = BodyHeight(r);
    if (!glyphSize && RubySized(x.y1 - x.y0) && RubyOver(Rect{ x.x0, x.y0, x.x1, x.y1 })) glyphSize = true; /* the line's ruby goes with it */
    bool redraw = (int)(redrawUntil - now) > 0 && rtW == areaW && rtH == areaH;
-   if (learned && armed && !readOnly && glyphSize && (sameAtlas || sheet || redraw)) {
-    float cx = (x.x0 + x.x1) / 2, cy = (x.y0 + x.y1) / 2;
-    if (cx >= area.x0 && cx <= area.x1 && cy >= area.y0 && cy <= area.y1) { drop.push_back((int)i); if (sameAtlas && rt == areaRt && r.traced) areaTraced = true; hiddenQuads++; if (log && hiddenQuads < 60) log("drop %s tex=%p %ux%u [%.0f,%.0f %.0fx%.0f uv %.3f,%.3f %.3fx%.3f]", sameAtlas ? "atlas" : sheet ? "sheet" : "redraw", tex, tw, th, x.x0, x.y0, x.x1 - x.x0, x.y1 - x.y0, x.u0, x.v0, x.u1 - x.u0, x.v1 - x.v0); }
+   const float cx = (x.x0 + x.x1) / 2, cy = (x.y0 + x.y1) / 2;
+   const bool hide = startup ? BodyStrategy::MaskStartup(*g, frameNo, k, r, fixedCell, !readOnly) :
+    learned && armed && !readOnly && glyphSize && (sameAtlas || sheet || redraw) &&
+    cx >= area.x0 && cx <= area.x1 && cy >= area.y0 && cy <= area.y1;
+   if (hide) {
+    drop.push_back((int)i);
+    startupDrop = startupDrop || startup;
+    if (sameAtlas && rt == areaRt && r.traced) areaTraced = true;
+    hiddenQuads++;
+    if (log && hiddenQuads < 60) log("drop %s tex=%p %ux%u [%.0f,%.0f %.0fx%.0f uv %.3f,%.3f %.3fx%.3f]",
+     startup ? "cmvs" : sameAtlas ? "atlas" : sheet ? "sheet" : "redraw",
+     tex, tw, th, x.x0, x.y0, x.x1 - x.x0, x.y1 - x.y0, x.u0, x.v0, x.u1 - x.u0, x.v1 - x.v0);
    }
   }
-  if (!drop.empty() && !hitSent) { hitSent = true; char b[128]; snprintf(b, sizeof b, "ToMe_GPUHIDE hit seq=%u quads=%u chars=%u", seq, (unsigned)drop.size(), n); if (emit) emit(b); }
+  if (!drop.empty() && !startupDrop) Hit(drop.size());
   return drop;
+ }
+
+ void Hit(size_t count) {
+  if (hitSent) return;
+  hitSent = true;
+  if (!emit) return;
+  char b[128];
+  snprintf(b, sizeof b, "ToMe_GPUHIDE hit seq=%u quads=%u chars=%u", seq, (unsigned)count, n);
+  emit(b);
  }
 
  // Merge offset copies (shadow / outline) and sort in reading order.
@@ -374,27 +411,30 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
   return std::fabs(a.x0 - b.x0) < 0.4f * w && std::fabs(a.y0 - b.y0) < 0.4f * h;
  }
  // Use the earlier glyph's height so a smaller late shadow or outline still counts as its copy.
- bool Earlier(const Rect &r) const {
+ static bool Earlier(const Rect &r, const std::vector<Rect> &earlierRects) {
   for (const auto &e : earlierRects) {
    const float w = (std::min)(e.x1 - e.x0, r.x1 - r.x0), h = e.y1 - e.y0;
    if (std::fabs(e.x0 - r.x0) < 0.4f * w && std::fabs(e.y0 - r.y0) < 0.4f * h) return true;
   }
   return false;
  }
+ bool Earlier(const Rect &r) const { return Earlier(r, earlierRects); }
  /* a glyph of an earlier line of the page (the same glyph on the same place) is never the new line's */
  bool EarlierGlyph(long long gk, long long k) const { return earlierKeys.count({ gk, k }) > 0; }
- bool BodyInBand(const Rect &r) const {
+ static bool BodyHeight(const Rect &r, float height) { return std::fabs((r.y1 - r.y0) - height) <= height * 0.2f; }
+ bool BodyHeight(const Rect &r) const { return BodyHeight(r, glyphH); }
+ static bool BodyInBand(const Rect &r, const Rect &area, float height) {
   const float cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
-  return cx >= area.x0 && cx <= area.x1 && cy >= area.y0 && cy <= area.y1 &&
-         std::fabs((r.y1 - r.y0) - glyphH) <= glyphH * 0.2f;
+  return cx >= area.x0 && cx <= area.x1 && cy >= area.y0 && cy <= area.y1 && BodyHeight(r, height);
  }
+ bool BodyInBand(const Rect &r) const { return BodyInBand(r, area, glyphH); }
  // Same-atlas spacers and decorations have no traced glyph cell.
  static std::vector<Rect> TracedChars(std::vector<Rect> rects) {
   rects.erase(std::remove_if(rects.begin(), rects.end(), [](const Rect &r) { return !r.traced; }), rects.end());
   return Chars(Cluster(Chars(std::move(rects))));
  }
  // A relocated dialogue line can use a different atlas. Both the current frame and the new glyphs must agree before moving the band.
- bool Relocated(const std::vector<Rect> &live, const std::vector<Rect> &fresh) const {
+ static bool Relocated(const std::vector<Rect> &live, const std::vector<Rect> &fresh, unsigned n, const Rect &area, float glyphH) {
   if (n < 3 || live.size() != n || fresh.size() != n) return false;
   bool above = true, below = true;
   for (size_t i = 0; i < live.size(); i++) {
@@ -405,19 +445,44 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
   }
   return above || below;
  }
+ bool Relocated(const std::vector<Rect> &live, const std::vector<Rect> &fresh) const {
+  return Relocated(live, fresh, n, area, glyphH);
+ }
  void Frame(unsigned now, unsigned backW, unsigned backH) {
   bbW = backW; bbH = backH; frameNow = now; PageFrame(now); frameNo++; if (pageOn) return; if (!Armed(now)) return;
   /* the earlier lines are on screen while most of their glyphs are still drawn: a text box that replaces its line (most ADV
      games) drops them at once, and its new glyphs on the old places are the new line's again */
   if (!earlierKeys.empty()) { size_t on = 0; for (auto &e : earlierKeys) { auto g = groups.find(e.first); if (g == groups.end()) continue; auto it = g->second.keys.find(e.second); if (it != g->second.keys.end() && frameNo - it->second.lastFrame <= 2) on++; } if (on * 2 < earlierKeys.size()) { earlierKeys.clear(); earlierRects.clear(); } }
-  if (reported && hiddenSent == (hitSent && !readOnly)) return;
+  const bool settled = reported && hiddenSent == (hitSent && !readOnly);
+  const auto policy = CmvsFrame();
+  const bool mixed = policy.NeedsCorrection();
+  if (bodyRecheck && reported && learnedSeq == seq) {
+   const auto repaint = policy.FollowStartup(groups, readOnly);
+   if (repaint.ownsFrame) {
+    if (repaint.group) Report(*repaint.group, repaint.body, false, true);
+    return;
+   }
+  }
+  if (settled && !mixed) return;
+  const auto grid = policy.SelectGrid(groups, [&](void *tex) { return LearnedAtlas(tex); });
+  if (grid.ownsFrame) {
+   if (grid.group) {
+    if (grid.startup) Hit(grid.body.size());
+    Report(*grid.group, grid.body, grid.moved, grid.startup);
+   }
+   return;
+  }
   unsigned since = prevLineAt && now - prevLineAt < 120000 ? (std::max)(prevLineAt + 200, lineAt - 3000) : lineAt - 3000;
   Group *movedGroup = nullptr; std::vector<Rect> movedRects, bandDrawn; bool ambiguousMove = false, freshBand = false;
   const bool recoverBand = learned && hitSent && !areaTraced && !readOnly && !reported;
   for (auto &kv : groups) {
-   Group &g = kv.second; std::vector<Rect> fresh, live, freshTraced;
+   Group &g = kv.second; std::vector<Rect> fresh, live, freshTraced, retainedBody;
    if (learned && (g.rtW != areaW || g.rtH != areaH)) continue;
-   const bool currentFrame = g.prevFrame == frameNo - 1, fromAtlas = atlases.count(GroupKey(nullptr, g.tex)) > 0;
+   const bool currentFrame = g.prevFrame == frameNo - 1, fromAtlas = LearnedAtlas(g.tex);
+   const auto initial = policy.InitialBody(g, currentFrame);
+   if (!initial.empty()) { Report(g, initial); return; }
+   const bool checkBody = policy.ReviewsGroup(g, currentFrame, fromAtlas, mixed);
+   if (settled && !checkBody) continue;
    Rect screen{};
    const bool canMove = learned && !readOnly && !reported && currentFrame && g.rt == areaRt &&
     (!hitSent || (recoverBand && !fromAtlas)) && ToScreen(g.rt, g.rtW, g.rtH, screen);
@@ -425,6 +490,8 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    const bool checkBand = recoverBand && currentFrame && fromAtlas && g.rt == areaRt;
    for (auto &s : g.keys) {
     const Seen &seen = s.second;
+    if (checkBody && policy.Retains(seen) && EarlierGlyph(kv.first, s.first))
+     retainedBody.push_back(seen.r);
     const bool isFresh = (int)(seen.firstAt - since) >= 0;
     const bool isFreshTrace = recover && seen.lastFrame == frameNo - 1 && seen.r.traced && (int)(seen.tracedAt - since) >= 0;
     if (!isFresh && !isFreshTrace) continue;
@@ -434,6 +501,11 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
     }
     if (checkBand && isFresh && seen.lastFrame == frameNo - 1 && BodyInBand(seen.r)) freshBand = true;
    }
+   if (checkBody) {
+    const auto choice = policy.Review(g, fresh, retainedBody, canMove);
+    if (choice.group) { Report(*choice.group, choice.body, choice.moved); return; }
+   }
+   if (settled) continue;
    if (checkBand && !freshBand) for (const Rect &r : g.frame) if (BodyInBand(r)) bandDrawn.push_back(r);
    const std::vector<Rect> &last = currentFrame ? g.frame : g.prev; for (auto &r : last) if (earlierRects.empty() || !Earlier(r)) live.push_back(r);
    std::vector<Rect> a = Chars(Cluster(Chars(live))), b = Chars(Cluster(Chars(fresh)));
@@ -463,6 +535,7 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    Report(g, *hit, moved);
    return;
   }
+  if (settled) return;
   // Try a confirmed new atlas only after checking all previously learned atlases.
   if (movedGroup && !ambiguousMove && !freshBand) {
    const auto occupied = Chars(Cluster(Chars(std::move(bandDrawn))));
@@ -489,7 +562,8 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    return;
   }
  }
- void Report(Group &g, const std::vector<Rect> &cs, bool moved = false) {
+ void Report(Group &g, const std::vector<Rect> &cs, bool moved = false, bool startup = false) {
+  if (bodyRecheck && CmvsFrame().WaitForBody(g, cs, [&](void *tex) { return LearnedAtlas(tex); })) return;
   if (moved) { learned = false; atlases.clear(); hitSent = false; }
   float h = 0; Rect box{ 1e30f, 1e30f, -1e30f, -1e30f }; for (auto &r : cs) { h += r.y1 - r.y0; box.x0 = (std::min)(box.x0, r.x0); box.y0 = (std::min)(box.y0, r.y0); box.x1 = (std::max)(box.x1, r.x1); box.y1 = (std::max)(box.y1, r.y1); } h /= cs.size();
   char b[256];
@@ -502,7 +576,10 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    auto aligned = [&](const Rect &r) { for (auto &c : cs) if (std::fabs(r.x0 - c.x0) <= 3 && std::fabs(r.y0 - c.y0) <= 3) return true; return false; };
    auto inArea = [&](const Rect &r) { float cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2; return cx >= area.x0 && cx <= area.x1 && cy >= area.y0 && cy <= area.y1; };
    // every target of the learned size counts: engines draw the same page into a shadow / effect buffer too (Saya)
-   for (auto &kv : groups) { if (kv.second.rt != g.rt && (kv.second.rtW != g.rtW || kv.second.rtH != g.rtH)) continue; int in = 0, on = 0; for (const std::vector<Rect> *v : { &kv.second.frame, &kv.second.prev }) for (auto &r : *v) if (inArea(r)) { in++; if (aligned(r)) on++; }
+   for (auto &kv : groups) {
+    if (startup && &kv.second != &g) continue;
+    if (kv.second.rt != g.rt && (kv.second.rtW != g.rtW || kv.second.rtH != g.rtH)) continue;
+    int in = 0, on = 0; for (const std::vector<Rect> *v : { &kv.second.frame, &kv.second.prev }) for (auto &r : *v) if (inArea(r)) { in++; if (aligned(r)) on++; }
     if (&kv.second == &g || (on >= 1 && on * 10 >= in * 6)) atlases.insert(GroupKey(nullptr, kv.second.tex)); }
    snprintf(b, sizeof b, "ToMe_GPUHIDE learn seq=%u area=%.0f,%.0f,%.0f,%.0f atlas=%ux%u glyphs=%u chars=%u atlases=%u", seq, area.x0, area.y0, area.x1 - area.x0, area.y1 - area.y0, g.tw, g.th, (unsigned)cs.size(), n, (unsigned)atlases.size()); if (emit) emit(b);
   } else {
@@ -510,13 +587,18 @@ template <class GroupOrder> struct OrderedGlyphLearner : private GroupOrder {
    area.x0 = 0; /* centred rows (CHAOS;CHILD) start further left than the learned line: the band spans the whole target so a new row's first glyphs never leak */ area.x1 = (std::max)(area.x1, (float)g.rtW); area.y0 = (std::min)(area.y0, box.y0 - h * 0.5f); area.x1 = (std::max)(area.x1, box.x1 + h * 0.5f); area.y1 = (std::max)(area.y1, box.y1 + h * 0.5f);
   }
   bool hidden = hitSent && !readOnly; std::string rects; bool mapped = true;
-  for (auto r : cs) { if (!ToScreen(g.rt, g.rtW, g.rtH, r)) { mapped = false; break; } char x[64]; snprintf(x, sizeof x, "%s%.0f,%.0f,%.0f,%.0f", rects.empty() ? "" : ";", r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0); rects += x; }
+  // The wire protocol counts Unicode code points, while LINE uses UTF-16.
+  const size_t count = startup ? std::count_if(text.begin(), text.end(), [](wchar_t c) { return c < 0xdc00 || c > 0xdfff; }) : cs.size();
+  const auto projected = cs.size() > count ? BodyStrategy::StartupPlacement(box, count) : std::vector<Rect>{};
+  const auto &placement = projected.empty() ? cs : projected;
+  for (auto r : placement) { if (!ToScreen(g.rt, g.rtW, g.rtH, r)) { mapped = false; break; } char x[64]; snprintf(x, sizeof x, "%s%.0f,%.0f,%.0f,%.0f", rects.empty() ? "" : ";", r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0); rects += x; }
   if (!mapped) { if (log && frameNo % 60 == 0) log("rects not mapped yet: render target %p not composited", g.rt); return; } // try again next frame
   reported = true; hiddenSent = hidden; lastRects = cs; lastKeys.clear();
+  if (bodyRecheck && hidden) cmvs.bodyReportAt = frameNow;
   for (auto &kv : groups) { if (kv.second.rt != g.rt) continue; for (auto &s : kv.second.keys) { if (frameNo - s.second.lastFrame > 2) continue; for (auto &c : cs) { float w = (std::min)(c.x1 - c.x0, s.second.r.x1 - s.second.r.x0), h = c.y1 - c.y0; if (std::fabs(c.x0 - s.second.r.x0) < 0.4f * w && std::fabs(c.y0 - s.second.r.y0) < 0.4f * h) { lastKeys.insert({ kv.first, s.first }); break; } } } }
   std::string t;
   { std::string u; for (size_t i = 0; i < text.size(); i++) { unsigned c = text[i]; if (c >= 0xD800 && c < 0xDC00 && i + 1 < text.size()) { c = 0x10000 + ((c - 0xD800) << 10) + (text[++i] - 0xDC00); u += (char)(0xF0 | (c >> 18)); u += (char)(0x80 | ((c >> 12) & 63)); u += (char)(0x80 | ((c >> 6) & 63)); u += (char)(0x80 | (c & 63)); } else if (c < 0x80) u += (char)c; else if (c < 0x800) { u += (char)(0xC0 | (c >> 6)); u += (char)(0x80 | (c & 63)); } else { u += (char)(0xE0 | (c >> 12)); u += (char)(0x80 | ((c >> 6) & 63)); u += (char)(0x80 | (c & 63)); } } t = u; }
-  std::string line = "ToMe_CHARS engine=gpu line=" + std::to_string(seq) + " hidden=" + (hidden ? "1" : "0") + " sw=" + std::to_string(bbW) + " sh=" + std::to_string(bbH) + " vx=0 vy=0 vw=" + std::to_string(bbW) + " vh=" + std::to_string(bbH) + " n=" + std::to_string(cs.size()) + " rects=" + rects + " text=" + t;
+  std::string line = "ToMe_CHARS engine=gpu line=" + std::to_string(seq) + " hidden=" + (hidden ? "1" : "0") + " sw=" + std::to_string(bbW) + " sh=" + std::to_string(bbH) + " vx=0 vy=0 vw=" + std::to_string(bbW) + " vh=" + std::to_string(bbH) + " n=" + std::to_string(placement.size()) + " rects=" + rects + " text=" + t;
   if (emit) emit(line);
  }
 };

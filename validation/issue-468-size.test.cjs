@@ -30,11 +30,11 @@ test('Alt+T: a size changed in the menu is kept when the menu closes (same value
  const keep=close.indexOf("committed=appearance.clean({...committed,...size,sizeSource:'user'})"),revert=close.indexOf('preferences = {...committed,interfaceMode:preferences.interfaceMode}');
  assert.ok(keep>0&&revert>keep,'sizes committed before the menu snapshot is restored');
  const block=close.slice(keep,revert);
- assert.match(block,/localStorage\.setItem\('tomoyo-gal-settings'/);
+ assert.match(block,/localStorage\.setItem\('megulit-gal-settings'/);
  assert.match(block,/send\(\{ type: 'galConfigure', settings: committed \}\)/);
  assert.match(block,/saveGameProfileFromMenu\?\.\(committed\)/);
 });
 
 test('page modes: a hand-set translation size wins over the game\'s size',()=>{
- assert.match(read('web/reader/modules/island-page.js'),/--tome-island-cn-size',\(userSize\(p,true\)\|\|Math\.min\(size/);
+ assert.match(read('web/reader/modules/island-page.js'),/--megulit-island-cn-size',\(userSize\(p,true\)\|\|Math\.min\(size/);
 });

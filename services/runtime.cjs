@@ -5,12 +5,15 @@ const {readJSON}=require('./store.cjs');
 // Text sizes changed on the home settings page also apply to the work that is running: its saved settings would hide them (issue 119).
 const SIZE_KEYS=['japaneseSize','translationSize','englishSize'];
 class Runtime {
- constructor(root,emit=()=>{}){require('./torch-receive.cjs').resume(root);this.root=root;this.folder=path.join(root,'data','config');this.emit=(event,data)=>{if(event==='reader-event'&&data?.type!=='libraryOnly'&&this.libraryOnly())return;emit(event,data);};this.stopped=false;}
+ constructor(root,emit=()=>{}){require('./torch-receive.cjs').resume(root);this.root=root;this.folder=path.join(root,'data','config');/* 2026-11-29 the old default of 4 context lines becomes 40, once */try{require('../core/context-budget.cjs').migrate(this.folder);}catch{}this.emit=(event,data)=>{if(event==='reader-event'&&data?.type!=='libraryOnly'&&this.libraryOnly())return;emit(event,data);};this.stopped=false;
+   require('./novel/import-folders.cjs').resume(root,this); }
  libraryOnly(){return this.libraryOnlyState??=require('../core/library-mode.cjs').libraryOnly(this.root);}
  trackTextPath(prepared){if(!prepared?.session)return;this.textPaths??=new Set();this.textPaths.add(prepared.session);}
  forgetTextPath(session){this.textPaths?.delete(session);}
  stopReading(){
   if(this.readingStopPending)return this.readingStopPending;
+  if(this.macWine)require('./macos/wine-session.cjs').stop(this);
+  this.macTextSession?.close();
   this.bindGeneration=(this.bindGeneration||0)+1;this.pendingGame='';this.pendingExecutable='';this.readerReady=false;this.readerPhase='not-started';const reader=this.reader,paths=[...(this.textPaths||[])];
   let resolve,reject;const result=new Promise((yes,no)=>{resolve=yes;reject=no;});this.readingStopPending=result;result.catch(()=>{});
   const work=(async()=>{const results=await Promise.allSettled([()=>reader?.stop(),...paths.map(p=>()=>p.stop())].map(async stop=>stop()));
@@ -25,12 +28,43 @@ class Runtime {
  prepareGame(executable,{enter=true}={}){if(this.libraryOnly())return;this.pendingGameEnter=enter;this.pendingGame=path.basename(executable,path.extname(executable));this.pendingExecutable=executable;this.reader?.selectGame(this.pendingGame,enter,executable);}
  // Point the hook at the Japanese original index for this executable, or clear it.
  learning(){return this.localLearning??=new(require('../core/learning-native.cjs').LocalLearning)(this.root,message=>this.emit('reader-event',message));}
- ankiProcess(){return this.ankiRunner??=new(require('../core/anki-process.cjs').AnkiProcess)({root:this.root,config:()=>this.config(),log:line=>{try{require('node:fs').appendFileSync(path.join(this.root,'logs','anki-process.log'),new Date().toISOString()+' '+line+'\n');}catch{}}});}
+ ankiProcess(){const Runner=process.platform==='darwin'?require('../core/macos/anki.cjs').MacAnkiProcess:require('../core/anki-process.cjs').AnkiProcess;return this.ankiRunner??=new Runner({root:this.root,config:()=>this.config(),log:line=>{try{require('node:fs').appendFileSync(path.join(this.root,'logs','anki-process.log'),new Date().toISOString()+' '+line+'\n');}catch{}}});}
  services(){return this.serviceManager??=new(require('../core/services.cjs').Services)(this.root);}
  speech(){return this.speechEngine??=new(require('../core/speech.cjs').Speech)(path.join(this.root,'cache'),undefined,{onSpeakers:list=>this.services().rememberSpeakers(list)});}
  models(){return this.modelStore??=new(require('../core/model-store.cjs').ModelStore)(this.root);}
  packs(){return this.packStore??=require('../core/runtime-packs.cjs').RuntimePacks.shared(this.root);}
- local(){return this.localEngine??=new(require('../core/local-llm.cjs').LocalLlm)({root:this.root,models:this.models(),logs:path.join(this.root,'logs')});}
+ local(){return this.localEngine??=new(require('../core/local-llm.cjs').LocalLlm)({root:this.root,models:this.models(),logs:path.join(this.root,'logs'),prefs:()=>require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json'))),gameRunning:()=>!!this.reader?.gamePid});}
+ /* 2026-11-28 (owner: 1.4.26 游戏库刷新要等特别久) a library scan answers after its quick pass (nothing asked on the network,
+    core/library.cjs scan network:false); this is the second pass: VNDB checks, VNDB names and covers for what the quick pass
+    left, after the answer, one pass at a time (a pass already waiting covers later refreshes). When it changed the library the
+    page reloads its list (library-updated), so the refresh button only turns during the quick pass. */
+ libraryNetworkPass(options,needed){
+  if(!needed||this.stopped||this.libraryNetworkWaiting)return this.libraryNetwork;this.libraryNetworkWaiting=true;
+  const {signal}=this.libraryNetworkAbort??=new AbortController();
+  const run=async()=>{this.libraryNetworkWaiting=false;if(this.stopped)return;
+   const library=new(require('../core/library.cjs').Library)(require('../core/layout.cjs'));
+   await library.scan(()=>{},{incremental:options?.incremental===true,network:true,signal});
+   if(this.stopped)return;
+   const result=await this.reconcileLibrary(library,{signal,confirmedFolderMatches:library.confirmedFolderMatches});
+   if(this.stopped)return;
+   if(this.libraryManager)this.libraryManager.state=this.libraryManager.read();
+   if(!result.added&&!result.updated)return;
+   const db=require('./store.cjs').openStore(this.root);try{this.metadata().enqueue(db.prepare('SELECT id FROM games WHERE removed_at IS NULL').all().map(g=>g.id),false);}finally{db.close();}
+   this.emit('library-updated',{scan:true,added:result.added,updated:result.updated});};
+  return this.libraryNetwork=(this.libraryNetwork||Promise.resolve()).then(run).catch(error=>{if(!signal.aborted)console.warn('library network pass',error?.message||error);});
+ }
+ reconcileLibrary(library,options){
+  // Foreground and network passes can discover games concurrently. Apply their results in order.
+  const items=library.state.games;
+  const apply=async()=>{
+   const games=await library.scanGames(items,options.signal);
+   const result=await require('./library.cjs').reconcile(this.root,games,{...options,responsive:true});
+   return {...result,games};
+  };
+  const job=(this.libraryReconciliation||Promise.resolve()).then(apply);
+  this.libraryReconciliation=job.then(()=>{},()=>{});
+  return job;
+ }
  library(){return this.libraryManager??=new(require('../core/library.cjs').Library)(require('../core/layout.cjs'));}
  history(){return this.historyTranslations??=new(require('./history-view.cjs').HistoryTranslations)(this.root,async (text,game)=>{
   if(this.stopped)throw Error('RUNTIME_STOPPED');
@@ -64,13 +98,38 @@ class Runtime {
   return this.gameReviews??=new(require('./game-reviews.cjs').GameReviews)(this.root,fetch,{engine:()=>preferences().reviewEngine||'machine',translate:(text,lang,mode)=>this.reviewTranslate(text,lang,mode)});
  }
  // Community reviews through the user's translation engine, or a local model.
- async reviewTranslate(text,lang,mode){if(this.stopped)throw Error('RUNTIME_STOPPED');const {createTranslationService,resolveOptions}=require('../core/providers.cjs'),{ENGINES}=require('../core/engines.cjs'),preferences=require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json')));
-  const useConfigured=mode!=='local'||ENGINES[preferences.provider]?.group==='local',options={...resolveOptions(useConfigured?preferences:{provider:'sakura'}),learnerLanguage:lang==='en'?'en':'zh',contextEnabled:false},translator=this.reviewTranslator??=createTranslationService();
+ async reviewTranslate(text,lang,mode,translator,signal){if(this.stopped)throw Error('RUNTIME_STOPPED');const {createTranslationService,resolveOptions}=require('../core/providers.cjs'),{ENGINES}=require('../core/engines.cjs'),preferences=require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json')));
+  translator??=this.reviewTranslator??=createTranslationService();
+  const learnerLanguage=lang==='en'?'en':'zh';
+  const useConfigured=(mode!=='local'&&mode!=='model')||ENGINES[preferences.provider]?.group==='local';
+  const input={...(useConfigured?preferences:{provider:mode==='model'&&learnerLanguage==='en'?'llamacpp':'sakura'}),learnerLanguage,contextEnabled:false};
+  let options=resolveOptions(input);
+  if(mode==='api'||(options.provider!=='google'&&!ENGINES[options.provider]?.keyless)){
+   const {SecretStore}=require('../core/secrets.cjs');for(const[base,key]of new SecretStore(this.folder,undefined,path.join(this.root,'native','KeyVault.exe')).entries())translator.setKey(base,key);
+  }
+  if(mode==='api'){
+   const chain=require('./translation-chain.cjs');
+   const profiles=readJSON(path.join(this.folder,'translation-profiles.json'));
+   options=chain.candidates(input,{hasKey:base=>translator.hasKey(base,''),apiFirst:true,profiles})
+    .find(item=>chain.isApi(item.provider));
+   if(!options)throw Error('NOVEL_TRANSLATION_API_NOT_CONFIGURED');
+  }
   if(lang==='en'&&options.provider==='sakura')throw Error('UNSUPPORTED_TARGET_LANGUAGE');
-  if(options.provider!=='google'&&!ENGINES[options.provider]?.keyless){const {SecretStore}=require('../core/secrets.cjs');for(const[base,key]of new SecretStore(this.folder,undefined,path.join(this.root,'native','KeyVault.exe')).entries())translator.setKey(base,key);}
-  await this.local().ensure(options);return translator.translate(text,options);}
+  await require('../core/wait-for-shared.cjs')(this.local().ensure(options),signal);
+  signal?.throwIfAborted();return translator.translate(text,options);}
  // Synopses: free machine translation first, then the user's own translation engine (Chinese or English).
- metadata(){const {machine}=require('../core/library.cjs');return this.gameEnrichment??=new(require('./game-enrichment.cjs').GameEnrichment)(this.root,this.emit,fetch,async(text,lang)=>(await machine(text,lang))||(lang!=='ja'?String(await this.reviewTranslate(text,lang,'follow').catch(()=>'')||'').trim():''));}
+ metadata(){
+  if(this.gameEnrichment)return this.gameEnrichment;
+  let translator;
+  const translate=async(text,lang,_source,network)=>{
+   const free=await require('../core/library.cjs').machine(text,lang,'auto',network);
+   network.signal.throwIfAborted();
+   if(free||lang==='ja')return free;
+   translator??=require('../core/providers.cjs').createTranslationService(network.fetcher);
+   return String(await this.reviewTranslate(text,lang,'follow',translator,network.signal).catch(()=>'')||'').trim();
+  };
+  return this.gameEnrichment=new(require('./game-enrichment.cjs').GameEnrichment)(this.root,this.emit,fetch,translate);
+ }
  async settingsSaved(request){const before=request.libraryOnlyBefore??this.libraryOnlyState;if(request.scope==='library')this.libraryOnlyState=undefined;if(request.scope==='library'&&Object.hasOwn(request.values||{},'libraryOnly')&&((before!==this.libraryOnly()&&(before!==undefined||this.libraryOnly()))||(this.libraryOnly()&&this.readerError==='READER_STOP_INCOMPLETE'))){this.emit('reader-event',{type:'libraryOnly',enabled:this.libraryOnly()});await this.stopReading();this.emit('reader-health',this.readerStatus());}if(request.scope==='library'){const db=require('./store.cjs').openStore(this.root);try{require('./series.cjs').autoGroup(db,this.root);}finally{db.close();}}const reader=this.reader,g=reader?.gal;if(!g)return;const settings=new(require('./settings.cjs').Settings)(this.root);
   if(['background','panels'].includes(request.scope))this.emit('reader-event',{type:'panelAppearance',values:settings.ui()});
   if(['text','embedding','position'].includes(request.scope)&&(!request.profile||request.profile===g.styleSync.profileKey)){const active=g.styleSync.profileKey,entries=readJSON(path.join(this.folder,'game-style-profiles.json')).entries||{},before=request.sizesBefore,now=before?settings.read('text'):null,sizes=before?SIZE_KEYS.filter(k=>before[k]!==now[k]):[];if(request.scope==='text'&&!request.profile&&active&&entries[active]&&sizes.length)try{settings.releaseSizes(active,sizes);}catch{}const effective={...settings.read('text',active),gameProcess:g.preferences.gameProcess,gameExecutable:g.preferences.gameExecutable,bindEnabled:g.preferences.bindEnabled};g.preferences=require('../core/game-style.js').clean(effective);g.preview(g.preferences);this.emit('reader-event',{type:'call',method:'restoreGalSettings',args:[g.preferences]});}
@@ -81,29 +140,71 @@ class Runtime {
  /* Antivirus quarantine shows up as missing native files: name it instead of a generic timeout */readerMissing(){const fs=require('node:fs');return ['GalWindowBridge.exe','HookBridge.exe','HookInjector32.exe','HookInjector64.exe'].filter(n=>!fs.existsSync(path.join(this.root,'native',n)));}
  readerStatus(){if(this.libraryOnly())return {libraryOnly:true,ready:false,phase:this.reader?.stopping?'library-only-stopping':'library-only',error:this.readerError||'',game:false};const status=this.readerStatusRaw();if(status.ready||status.error&&!/READER_NATIVE_EXITED/.test(status.error)||status.phase!=='not-started'&&!status.error)return status;const missing=this.readerMissing();return missing.length?{...status,error:'READER_NATIVE_MISSING: '+missing.join(', ')}:status;}
  readerStatusRaw(){const native=this.reader?.gal,alive=native?.process?.exitCode===null,hotkey=native?.state?.hotkey;/* game: a game is attached right now (silent hot updates wait until it closes, update-notice.js) */const pid=this.reader?.gamePid;let game=false;if(pid){try{process.kill(pid,0);game=true;}catch(e){game=e?.code==='EPERM';}}
-  return {ready:!!this.readerReady&&alive&&hotkey===true,hotkey,game,error:this.readerError||(this.readerReady&&alive&&hotkey===false?'READER_HOTKEY_IN_USE':''),phase:this.readerPhase||'not-started'};}
+  const hookPermissionNotice=native?.hooks?.state?.hookPermissionNotice,gameId=this.reader?.gameId;
+  const hookPermission=game&&gameId&&hookPermissionNotice?{gameId,notice:hookPermissionNotice}:null;
+  return {ready:!!this.readerReady&&alive&&hotkey===true,hotkey,game,...(game&&gameId&&native?.hooks?.pid===pid&&native.hooks.state.processAttached?{attachedGameId:gameId}:{}),hookPermission,permissionInReader:!!hookPermission&&this.readerReady===true&&alive&&native?.state?.bound===true&&native.state.coverEnabled!==false,error:this.readerError||(this.readerReady&&alive&&hotkey===false?'READER_HOTKEY_IN_USE':''),phase:this.readerPhase||'not-started'};}
  async call(request){
   if(this.stopped)throw Error('RUNTIME_STOPPED');const config=this.config();
+  /* 文库、漫画、日报里的点读宿主：和游戏阅读层同一套查词处理，没有游戏，「仅文库」时照常可用（services/library-reader.cjs） */
+  if(request.scope==='library'&&['reader_message','reader_invoke'].includes(request.action)){const host=this.libraryReader??=new(require('./library-reader.cjs').LibraryReader)(this);return request.action==='reader_message'?host.message(request.message,request.context):host.reader.invoke(request.command,request.args);}
   if(this.libraryOnly()&&['reader_attach','reader_message','reader_invoke'].includes(request.action))return {libraryOnly:true,attached:false,replies:[]};
   switch(request.action){
-case 'library_scan':{this.libraryScans??=new(require('./library-scan.cjs').LibraryScans)(async(options,state)=>{const library=this.library();library.state=state;await library.scan(progress=>this.emit('library-progress',progress),options);const result=require('./library.cjs').reconcile(this.root,library.load().games,{restoreRemoved:!options.incremental,confirmedFolderMatches:library.confirmedFolderMatches});const db=require('./store.cjs').openStore(this.root);try{this.metadata().enqueue(db.prepare('SELECT id FROM games WHERE removed_at IS NULL').all().map(g=>g.id),options?.incremental!==true);require('./torch-receive.cjs').enqueue(this.root,db.prepare("SELECT id FROM games WHERE removed_at IS NULL AND executable!=''").all().map(g=>g.id));
+case 'library_scan':{this.libraryScans??=new(require('./library-scan.cjs').LibraryScans)(async(options,state)=>{
+    if(this.stopped)throw Error('RUNTIME_STOPPED');
+    const library=this.library(),{signal}=this.libraryNetworkAbort??=new AbortController();
+    library.state=state;
+    await library.scan(progress=>this.emit('library-progress',progress),{...options,network:false,signal});
+    if(this.stopped)throw Error('RUNTIME_STOPPED');
+    const result=await this.reconcileLibrary(library,{signal,restoreRemoved:!options.incremental,confirmedFolderMatches:library.confirmedFolderMatches});
+    if(this.stopped)throw Error('RUNTIME_STOPPED');
+    const db=require('./store.cjs').openStore(this.root);try{this.metadata().enqueue(db.prepare('SELECT id FROM games WHERE removed_at IS NULL').all().map(g=>g.id),options?.incremental!==true);require('./torch-receive.cjs').enqueue(this.root,db.prepare("SELECT id FROM games WHERE removed_at IS NULL AND executable!=''").all().map(g=>g.id));
      /* E297 Hxv4 KiriKiri games found: read their scripts once in the background (setting 后台准备加密剧本) */
-     try{const cold=require('./kirikiri-cold.cjs');this.coldWatch??=cold.onDone(()=>this.reader?.refreshTextSource?.());cold.considerLibrary(this.root,db.prepare('SELECT id,executable FROM games WHERE removed_at IS NULL').all(),{enabled:require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json'))).scriptColdRun!==false});}catch{}
+     try{
+      const cold=require('./kirikiri-cold.cjs');this.coldWatch??=cold.onDone(()=>this.reader?.refreshTextSource?.());
+      const enabled=require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json'))).scriptColdRun!==false;
+      await cold.considerLibrary(this.root,db.prepare('SELECT id,executable FROM games WHERE removed_at IS NULL').all(),{enabled,signal});
+     }catch{}
+     if(this.stopped)throw Error('RUNTIME_STOPPED');
      /* E590 localized builds with Japanese data in the folder switch to Japanese by themselves, one game at a time */
      try{require('./japanese-auto-run.cjs').considerLibrary(this.root,db.prepare('SELECT id,executable FROM games WHERE removed_at IS NULL').all(),{onDone:(id,r)=>this.emit('japanese-auto',{id,mode:r.mode})});}catch{}
      /* E450 the game's own voices for every game in the library, a game every 20 s, off the start-up path */
      try{const coldOn=require('../core/preferences.cjs').cleanPreferences(readJSON(path.join(this.folder,'preferences.json'))).scriptColdRun!==false,gv=require('./game-voice.cjs');db.prepare('SELECT executable FROM games WHERE removed_at IS NULL').all().forEach((g,i)=>gv.scanLater(this.root,g.executable,30000+i*20000,{cold:coldOn}));}catch{}
-    }finally{db.close();}return {...result,games:library.load().games,unconfirmed:(library.unconfirmed||[]).slice(0,50)};});
+    }finally{db.close();}
+    this.libraryNetworkPass(options,library.lookups>0||!options.incremental);
+    return {...result,unconfirmed:(library.unconfirmed||[]).slice(0,50)};});
     return this.libraryScans.run({startup:request.startup===true,readState:()=>this.library().read()});}
    case 'library_find_steam':return this.library().findSteam();
    case 'reader_status':return this.readerStatus();
    case 'reader_health':{if(this.libraryOnly())return {saved:false,libraryOnly:true};const phase=String(request.phase||'').slice(0,100),error=String(request.error||'').slice(0,3000);this.readerReady=phase==='ready'&&!error;this.readerPhase=phase;this.readerError=error;if(error)await this.reader?.stop();this.emit('reader-health',this.readerStatus());require('node:fs').appendFileSync(path.join(this.root,'logs','reader-startup.log'),new Date().toISOString()+' '+phase+' '+error+'\n');return {saved:true};}
-   case 'reader_bootstrap':return {native:{...require('./settings.cjs').nativeDefaults,...readJSON(path.join(this.folder,'native-preferences.json'))},engines:Object.fromEntries(Object.entries(require('../core/engines.cjs').ENGINES).map(([name,engine])=>[name,{label:engine.label,hidden:!!engine.hidden,group:engine.group,kind:engine.kind,keyless:!!engine.keyless,editable:!!engine.editable,pair:!!engine.pair,baseUrl:engine.baseUrl,model:engine.model||'',models:require('../core/engines.cjs').modelsFor(name),hint:engine.hint||''}])),models:{gpt:require('../core/engines.cjs').modelsFor('gpt'),deepseek:require('../core/engines.cjs').modelsFor('deepseek')}};
+   case 'reader_bootstrap':return {readerLayout:require('../core/profiles/defaults.cjs').layout,native:{...require('./settings.cjs').nativeDefaults,...readJSON(path.join(this.folder,'native-preferences.json'))},engines:Object.fromEntries(Object.entries(require('../core/engines.cjs').ENGINES).map(([name,engine])=>[name,{label:engine.label,hidden:!!engine.hidden,group:engine.group,kind:engine.kind,keyless:!!engine.keyless,editable:!!engine.editable,pair:!!engine.pair,baseUrl:engine.baseUrl,model:engine.model||'',models:require('../core/engines.cjs').modelsFor(name),hint:engine.hint||''}])),models:{gpt:require('../core/engines.cjs').modelsFor('gpt'),deepseek:require('../core/engines.cjs').modelsFor('deepseek')}};
    case 'reader_detach':await this.stopReading();return {stopped:true};
-   case 'reader_attach':{if(this.readingStopPending)await this.readingStopPending;if(this.reader?.stopping)await this.reader.stopping;if(this.readingStopFailed||this.reader?.stopFailed)await this.stopReading();if(this.libraryOnly())return {libraryOnly:true,attached:false};if(!this.reader||this.reader.closed)this.reader=new(require('./reader.cjs').Reader)(this);return this.reader.attach(request);}
+   case 'reader_attach':{if(this.readingStopPending)await this.readingStopPending;if(this.reader?.stopping)await this.reader.stopping;if(this.readingStopFailed||this.reader?.stopFailed)await this.stopReading();if(this.libraryOnly())return {libraryOnly:true,attached:false};if(!this.reader||this.reader.closed)this.reader=new(require('./reader.cjs').Reader)(this);
+    if(process.platform==='darwin')return require('./macos/wine-session.cjs').attach(this, request.macTarget, request.wineGame);
+    return this.reader.attach(request);}
    case 'reader_message':return (this.reader??=new(require('./reader.cjs').Reader)(this)).message(request.message);
    case 'reader_invoke':return (this.reader??=new(require('./reader.cjs').Reader)(this)).invoke(request.command,request.args);
    case 'model_status':return {...this.models().status(),runtime:this.local().status()};
+   /* 2026-11-29 what the 模型名 field offers for a model on this computer (core/local-models.cjs): MeguLit's own llama-server (Sakura,
+      llama.cpp) needs no name and says which file it runs; Ollama, LM Studio or a server of the user's own list theirs */
+   case 'local_models':{const provider=String(request.provider||''),baseUrl=String(request.baseUrl||''),llm=this.local(),target=llm.local({provider,baseUrl});
+    if(target){const who=await llm.owner(target);
+     if(who==='megulit')return {managed:true,running:true,loaded:llm.status().model,models:[],reachable:true};
+     if(who==='none')return {managed:process.platform!=='darwin',running:false,loaded:'',models:[],reachable:false};}
+    return {managed:false,...await require('../core/local-models.cjs').list(globalThis.fetch,{provider,baseUrl})};}
+   /* 2026-11-29 which local model this computer can run, and how (core/hardware-advisor.cjs): read on this computer only, for the
+      settings page's model picker. The downloaded models' own GGUF headers and sizes replace the built-in guesses. */
+   case 'model_advice':{const advisor=require('../core/hardware-advisor.cjs'),store=this.models(),installed=store.status().models.filter(m=>m.installed),shapes={},sizesMB={};
+    for(const m of installed){const file=store.file(store.find(m.id)),shape=advisor.ggufShape(file);if(shape)shapes[m.id]=shape;try{sizesMB[m.id]=Math.round(require('node:fs').statSync(file).size/1048576);}catch{}}
+    const profile=await advisor.detect({fresh:request.fresh===true,root:this.root});
+    /* the memory MeguLit's own llama-server holds counts as free: it is let go when the server restarts with the chosen model */
+    const server=this.local().status(),own=server.running&&server.modelId?advisor.serverHoldsMB({shape:shapes[server.modelId]||advisor.SHAPES[server.modelId],sizeMB:sizesMB[server.modelId],ctx:server.ctx||4096,ngl:server.ngl}):0;
+    const advice=advisor.recommend(profile,{installed:installed.map(m=>m.id),purpose:request.purpose==='memory'?'memory':'translate',shapes,sizesMB,ownServerMB:own,gameRunning:!!this.reader?.gamePid});
+    /* the adapter ids stay here: the page needs names and sizes only */
+    const strip=g=>g&&(({luid,...rest})=>rest)(g);
+    return {...advice,gpu:strip(advice.gpu),profile:{...profile,gpus:profile.gpus.map(strip)},ownServerMB:own};}
+   /* 2026-11-29 the game profile for the page that shows and edits it (services/game-memory-api.cjs) */
+   case 'game_memory_get':return require('./game-memory-api.cjs').get(this.root,request);
+   case 'game_memory_edit':return require('./game-memory-api.cjs').edit(this.root,request);
    case 'model_download':return this.models().download(String(request.id),String(request.source||'hf'));
    case 'pack_status':return this.packs().status();
    case 'pack_download':return this.packs().download(request.ids);
@@ -116,11 +217,15 @@ case 'library_scan':{this.libraryScans??=new(require('./library-scan.cjs').Libra
    case 'runtime_cancel':return this.local().cancel();
    case 'speakers':await this.services().ensureSpeech(config.aivisUrl,config.aivisGpu);{const list=await this.speech().speakers(config);this.services().rememberSpeakers(list);return list;}
    case 'speakers_cached':return this.services().cachedSpeakers();
+   case 'speech_status':return this.services().status(config.aivisUrl);
    /* E450 a sentence read aloud anywhere in the app: the game's own voice (CV) when MeguLit knows it, else synthesis. */
    /* 2026-11-15 (user: a CV line of 沙耶の唄 played an AI voice) a saved line (id) plays the voice kept when it was saved, any
       text its voice from the line index (saved-line-voice.cjs); synthesis only when the game gave the line no voice */
-   case 'sentence_voice_has':return {has:require('./saved-line-voice.cjs').has(this.root,request.items)};
-   case 'sentence_voice':{const text=String(request.text||'').trim();if(!text||text.length>400)throw Error('INVALID_PREVIEW_TEXT');try{const gv=require('./game-voice.cjs');await Promise.race([gv.refreshStale(this.root),new Promise(r=>setTimeout(r,8000).unref?.())]);}catch{}const v=await require('./saved-line-voice.cjs').play(this.root,{id:request.id,text});if(v)return {data:v.data.toString('base64'),mime:v.mime,source:'game',origin:v.origin||'',estimated:!!v.estimated};if(text.length>200)throw Error('INVALID_PREVIEW_TEXT');const options=require('../core/v4-config.cjs').cleanV4(config),word={surface:text,reading:'',pitch:[]};/* 2026-11-14: a cached clip plays at once, without cold-starting AivisSpeech */const hit=this.speech().cachedClip(word,options,this.services().cachedSpeakers());if(hit)return {...hit,mime:'audio/wav',source:'synthesized',volume:config.aivisVolume};const r=await require('../core/speech-deadline.cjs').speakWithin(()=>this.services().ensureSpeech(options.aivisUrl,options.aivisGpu),()=>this.speech().synthesize(word,options));return {...r,mime:'audio/wav',source:'synthesized',volume:config.aivisVolume};}
+   /* has: the 「原声」 label per item; why: the reason a game voice the line has cannot play (null otherwise, 2026-11-28) */
+   case 'sentence_voice_has':{const states=require('./saved-line-voice.cjs').states(this.root,request.items);return {has:states.map(s=>s==='ok'),why:states.map(s=>s&&s!=='ok'?s:null)};}
+   /* 2026-11-28 (owner: 点原声还是不发音) a line whose game voice cannot play says why (gameVoice), and is read aloud instead;
+      when that fails too the reason is the game voice's, so the button never just stays silent */
+   case 'sentence_voice':{const text=String(request.text||'').trim();if(!text||text.length>400)throw Error('INVALID_PREVIEW_TEXT');try{const gv=require('./game-voice.cjs');await Promise.race([gv.refreshStale(this.root),new Promise(r=>setTimeout(r,8000).unref?.())]);}catch{}const v=await require('./saved-line-voice.cjs').play(this.root,{id:request.id,text});if(v)return {data:v.data.toString('base64'),mime:v.mime,source:'game',origin:v.origin||'',estimated:!!v.estimated};const lost=require('./saved-line-voice.cjs').why(this.root,{id:request.id,text});if(lost)try{require('node:fs').appendFileSync(require('node:path').join(this.root,'logs','speech-engine.log'),'[MeguLit] game voice unavailable: '+lost+'\n');}catch{}try{if(text.length>200)throw Error('INVALID_PREVIEW_TEXT');const options=require('../core/v4-config.cjs').cleanV4(config),word={surface:text,reading:'',pitch:[]};/* 2026-11-14: a cached clip plays at once, without cold-starting AivisSpeech */const hit=this.speech().cachedClip(word,options,this.services().cachedSpeakers());if(hit)return {...hit,mime:'audio/wav',source:'synthesized',volume:config.aivisVolume,gameVoice:lost};const r=await require('../core/speech-deadline.cjs').speakWithin(()=>this.services().ensureSpeech(options.aivisUrl,options.aivisGpu),()=>this.speech().synthesize(word,options));return {...r,mime:'audio/wav',source:'synthesized',volume:config.aivisVolume,gameVoice:lost};}catch(error){if(lost)throw Error(lost);throw error;}}
    case 'speech_preview':{const text=String(request.text||'').trim();if(!text||text.length>200)throw Error('INVALID_PREVIEW_TEXT');const options=require('../core/v4-config.cjs').cleanV4({...config,...(Number.isSafeInteger(Number(request.speaker))?{aivisSpeaker:Number(request.speaker)}:{}),...(Number.isFinite(Number(request.speed))?{aivisSpeed:Number(request.speed)}:{})});return require('../core/speech-deadline.cjs').speakWithin(()=>this.services().ensureSpeech(options.aivisUrl,options.aivisGpu),()=>this.speech().synthesize({surface:text,reading:'',pitch:[]},options));}
    case 'kana_speak':{
     /* Kana module: speak a kana or a study word through the same dictionary reading and UniDic pitch path the reader uses. */
@@ -150,10 +255,12 @@ case 'library_scan':{this.libraryScans??=new(require('./library-scan.cjs').Libra
  async stop(){
   if(this.stopping)return this.stopping;
   this.stopped=true;
+  this.libraryNetworkAbort?.abort();
   this.stopping=(async()=>{
    let first,failed=false;
    const settle=async tasks=>{const results=await Promise.allSettled(tasks.map(run=>Promise.resolve().then(run)));for(const r of results)if(r.status==='rejected'&&!failed){failed=true;first=r.reason;}};
-   await settle([()=>this.stopSeedLive?.(),()=>require('./torch-receive.cjs').stop(this.root),()=>require('./story-analysis.cjs').stop(),()=>this.stopReading(),()=>this.ankiRunner?.stop(),()=>this.gameEnrichment?.stop(),()=>this.gameReviews?.stop()]);
+   await settle([()=>this.remoteGames?.downloads.stop()]);
+   await settle([()=>require('./novel/import-folders.cjs').stop(this),()=>this.libraryScans?.pending?.catch(()=>{}),()=>this.libraryNetwork,()=>this.stopSeedLive?.(),()=>require('./torch-receive.cjs').stop(this.root),()=>require('./story-analysis.cjs').stop(),()=>this.stopReading(),()=>this.ankiRunner?.stop(),()=>this.gameEnrichment?.stop(),()=>this.gameReviews?.stop()]);
    await settle([()=>this.localLearning?.stop(),...Object.keys(this.modelStore?.jobs||{}).map(id=>()=>this.modelStore.cancel(id)),()=>this.localEngine?.cancel()]);
    await settle([()=>this.serviceManager?.stop(),()=>this.localEngine?.stop()]);
    if(failed)throw first;

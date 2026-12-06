@@ -2,12 +2,132 @@
 use tauri::{Manager,WindowEvent};
 use serde_json::{Value,json};
 use crate::{DesktopState,TrayItems};
+use tauri::menu::{Menu, MenuItem};
+
+pub struct NativeItems {
+    show: MenuItem<tauri::Wry>,
+    exit: MenuItem<tauri::Wry>,
+    #[cfg(target_os = "macos")]
+    reader: MenuItem<tauri::Wry>,
+    #[cfg(target_os = "macos")]
+    permissions: MenuItem<tauri::Wry>,
+    #[cfg(target_os = "macos")]
+    game: MenuItem<tauri::Wry>,
+}
+
+impl NativeItems {
+    pub fn language(&self, language: &str) -> tauri::Result<()> {
+        let (show, exit) = match language {
+            "en" => ("Open home", "Exit MeguLit"),
+            "ja" => ("ホームを開く", "MeguLit を終了"),
+            _ => ("打开主页", "退出 MeguLit"),
+        };
+        self.show.set_text(show)?;
+        #[cfg(target_os = "macos")]
+        self.permissions.set_text(match language {"en"=>"Reader shortcuts and permissions…", "ja"=>"読書のショートカットと権限…", _=>"阅读快捷键与权限…"})?;
+        #[cfg(target_os = "macos")]
+        self.game.set_text(match language {"en"=>"Read dialogue from a Wine game…", "ja"=>"Wine ゲームの台詞を読む…", _=>"读取 Wine 游戏台词…"})?;
+        #[cfg(target_os = "macos")]
+        self.reader.set_text(match language {"en"=>"Select Wine game window", "ja"=>"Wine ゲームのウィンドウを選択", _=>"选择 Wine 游戏窗口"})?;
+        self.exit.set_text(exit)
+    }
+}
+
+// The administrator instance must remain stoppable even when no renderer was created.
+fn native(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let show = MenuItem::with_id(app, "tray-home", "打开主页", true, None::<&str>)?;
+    let exit = MenuItem::with_id(app, "tray-exit", "退出 MeguLit", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let reader = MenuItem::with_id(app, "wine-reader", "选择 Wine 游戏窗口", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let game = MenuItem::with_id(app, "wine-game", "读取 Wine 游戏台词…", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let permissions = MenuItem::with_id(app, "reader-permissions", "阅读快捷键与权限…", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let menu = Menu::with_items(app, &[&show, &game, &reader, &permissions, &exit])?;
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::with_items(app, &[&show, &exit])?;
+    app.manage(NativeItems { show, exit, #[cfg(target_os = "macos")] reader,
+        #[cfg(target_os = "macos")] game, #[cfg(target_os = "macos")] permissions });
+    Ok(menu)
+}
+
+fn on_native_action(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
+    match event.id().as_ref() {
+        "tray-home" => crate::reveal(app),
+        #[cfg(target_os = "macos")]
+        "reader-permissions" => crate::macos_reader::permissions(app),
+        #[cfg(target_os = "macos")]
+        "wine-game" => {
+            use tauri_plugin_dialog::DialogExt;
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if crate::macos_reader::pair_game(&app).await.is_err() {
+                    let lang = app.state::<TrayItems>().language.lock().map(|l|l.clone()).unwrap_or_default();
+                    let message = match lang.as_str() {
+                        "en" => "Could not pair this window. Check the running game, Wine executable and Screen Recording permission.",
+                        "ja" => "接続できません。起動中のゲーム、Wine 実行ファイル、画面収録の権限を確認してください。",
+                        _ => "未能配对窗口，请检查正在运行的游戏、Wine 程序和屏幕录制权限",
+                    };
+                    app.dialog().message(message).show(|_| {});
+                }
+            });
+        }
+        #[cfg(target_os = "macos")]
+        "wine-reader" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = crate::reader_open(app.clone(), Some(false)).await {
+                    crate::reader_log(&app.state::<DesktopState>().root,"reader-bind-failed",&error);
+                }
+            });
+        }
+        "tray-exit" => exit_app(app),
+        _ => {}
+    }
+}
+
+fn exit_app(app: &tauri::AppHandle) {
+    app.state::<DesktopState>().exiting.store(true, std::sync::atomic::Ordering::SeqCst);
+    app.exit(0);
+}
+
+pub fn install(app: &tauri::AppHandle, native_menu: bool) -> tauri::Result<()> {
+    let native_menu = native_menu || cfg!(target_os = "macos");
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let icon = include_bytes!("../icons/tray.rgba").to_vec();
+    let mut tray = TrayIconBuilder::new()
+        .icon(tauri::image::Image::new_owned(icon, 32, 32))
+        .tooltip("MeguLit").show_menu_on_left_click(cfg!(target_os = "macos"));
+    if native_menu {
+        tray = tray.menu(&native(app)?).on_menu_event(on_native_action);
+    } else {
+        create(app)?;
+    }
+    tray.on_tray_icon_event(move |tray, event| {
+        if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, position, .. } = event {
+            let app = tray.app_handle();
+            match button {
+                MouseButton::Left if !cfg!(target_os = "macos") => crate::reveal(app),
+                MouseButton::Right if !native_menu => {
+                    if let Err(error) = show(app, position) {
+                        crate::reader_log(&app.state::<DesktopState>().root, "tray-menu-failed", &error);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }).build(app)?;
+    Ok(())
+}
 const WIDTH:f64=150.0;
 const HEIGHT:f64=82.0;
 pub fn create(app:&tauri::AppHandle)->tauri::Result<()>{
  let menu=tauri::WebviewWindowBuilder::new(app,"tray-menu",tauri::WebviewUrl::App("tray-menu.html".into()))
-  .title("MeguLit tray menu").inner_size(WIDTH,HEIGHT).decorations(false).resizable(false)
-  .transparent(true).shadow(false).skip_taskbar(true).always_on_top(true).visible(false).focused(false)
+  .title("MeguLit tray menu").inner_size(WIDTH,HEIGHT).decorations(false).resizable(false);
+ #[cfg(not(target_os = "macos"))]
+ let menu=menu.transparent(true);
+ let menu=menu.shadow(false).skip_taskbar(true).always_on_top(true).visible(false).focused(false)
   .build()?;
  menu.on_window_event({let app=app.clone();move|event|{if matches!(event,WindowEvent::Focused(false)){if let Some(menu)=app.get_webview_window("tray-menu"){let _=menu.hide();}}}});
  Ok(())
@@ -32,7 +152,7 @@ pub fn tray_menu_action(action:String,window:tauri::WebviewWindow)->Result<Value
  match action.as_str(){
   "dismiss"=>window.hide().map_err(|e|e.to_string())?,
   "show"=>{window.hide().map_err(|e|e.to_string())?;crate::reveal(app);},
-  "exit"=>{app.state::<DesktopState>().exiting.store(true,std::sync::atomic::Ordering::SeqCst);app.exit(0);},
+  "exit"=>exit_app(app),
   _=>return Err("INVALID_TRAY_ACTION".into())
  }
  Ok(Value::Null)
