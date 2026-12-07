@@ -265,6 +265,12 @@
         }
       }
     }
+    /* fork (wakare): as further down, a translation running past the client bottom first lifts the whole line (Japanese with it, never
+       above the client top); only what still does not fit goes to upstream's free space, which puts the translation above its Japanese
+       (Phantom 2026-12-07 after v1.4.33: every long line had its translation over the original) */
+    if (row && anchor.gpu && !page && tr?.height) { const lim = Math.min(cy0 + chc, workLimit()), rb0 = rowRect();
+      if (rb0.height > 0 && rb0.bottom > lim) { const wt = win.getBoundingClientRect().top, up = Math.min(Math.ceil(rb0.bottom - lim), Math.max(0, Math.floor(wt - Math.max(0, cy0) - 4)));
+        if (up > 0) set(win, 'top', (parseFloat(win.style.top) || wt) - up + 'px'); } }
     if (row && anchor.gpu && !page && tr?.height && placeInFreeSpace(Math.min(cy0 + chc, workLimit()))) return;
     if (row && roomBelow && !anchor.center && tr && tr.height) { const glyph = tr.height;
       /* 2026-11-21 (owner's third recording, 千恋＊万花, speaker row + one line: the translation left a box that had a free third row for below
