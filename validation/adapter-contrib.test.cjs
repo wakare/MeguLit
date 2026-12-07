@@ -66,7 +66,7 @@ test('rule 1: on by default with no question or note, each new version turns it 
  let c=contrib.consentState(u.root,{version:V});assert.deepEqual([c.enabled,c.ask,c.notice],[true,false,false],'first start of a version: on, nothing asked or noted');
  assert.equal(JSON.parse(fs.readFileSync(path.join(u.root,'data','config','library.json'),'utf8')).adapterContrib,true,'written to library.json');
  contrib.setConsent(u.root,false,{version:V});c=contrib.consentState(u.root,{version:V});assert.equal(c.enabled,false,'turned off: stays off within this version');
- c=contrib.consentState(u.root,{version:'1.4.10-beta.1'});assert.deepEqual([c.enabled,c.notice],[true,false],'the next version (beta too) turns it on again, silently');
+ c=contrib.consentState(u.root,{version:'1.4.10-beta.1'});assert.deepEqual([c.enabled,c.notice],[false,false],'fork (wakare): turned off stays off in the next version');
  contrib.setConsent(u.root,false,{version:'1.4.10-beta.1'});assert.equal(contrib.consentState(u.root,{version:'1.4.10-beta.1'}).enabled,false);
  c=contrib.consentState(u.root,{version:'1.4.10'});assert.equal(c.enabled,true,'and the public build after it as well');
  const w=setup('megulit-ct-noversion-',{consent:null});assert.equal(contrib.consentState(w.root,{version:''}).enabled,true,'version unknown: on by default too');

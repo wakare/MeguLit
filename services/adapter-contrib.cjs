@@ -49,7 +49,8 @@ function consentState(root,{version=appVersion(root)}={}){
  const f=libFile(root);let lib=readJSON(f);const beta=isBeta(version);
  /* 2026-11-28 (user: 更新了新版就自动打开 防止bug 所有人都这样): the first start of every new version turns it on for
     everyone, also for players who turned it off before */
- if(version&&lib.adapterContribVersion!==version){lib={...lib,adapterContrib:true,adapterContribAt:Date.now(),adapterContribSource:'update',adapterContribVersion:version};try{atomic(f,lib);}catch{}}
+ /* fork (wakare): a player who turned it off keeps it off across updates; only an undecided or on state is refreshed */
+ if(version&&lib.adapterContribVersion!==version&&lib.adapterContrib!==false){lib={...lib,adapterContrib:true,adapterContribAt:Date.now(),adapterContribSource:'update',adapterContribVersion:version};try{atomic(f,lib);}catch{}}
  const decided=typeof lib.adapterContrib==='boolean';
  return {enabled:decided?lib.adapterContrib:true,decided,beta,ask:false,notice:false};}
 const enabled=(root,o)=>consentState(root,o).enabled;
